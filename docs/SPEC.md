@@ -1,6 +1,6 @@
 # Ritvo — Technical Specification
 
-Version 0.27-draft · 24 November 2026 · Licence: Apache-2.0
+Version 0.28-draft · 25 November 2026 · Licence: Apache-2.0
 
 The words MUST, SHOULD and MAY are used as in RFC 2119. Items marked (verify) are unconfirmed and must be checked before they are relied on. Where this spec and any other project document differ, this spec wins; raise the difference rather than guess. Changes to this spec are recorded in Appendix A, which is append-only.
 
@@ -235,7 +235,7 @@ Fields, all required, `null` where they do not apply: `event_id`, `timestamp`, `
 `inventory.json` is what the inspector writes and what `ritvo import`, `ritvo diagnose` and the inspect report read. It is one UTF-8 JSON object. An inventory made for a real organisation is client data and MUST NOT be committed to a public repository.
 
 ```yaml
-schema_version: 2
+schema_version: 3
 generated_at: 2026-10-13T09:30:00Z
 tool: ritvo-inspect 0.1.0
 manifest:                       # exactly what was read
@@ -269,6 +269,7 @@ mcp_servers:
       protected_resource_metadata: true
       authorization_servers: [ https://idp.example.com ]
       scopes_supported: [ orders:read, orders:write ]
+      anonymous: false            # true: tools/list answered with no credential
 tools:
   - id: demo-mcp/place_order
     source: mcp                 # mcp | code
@@ -307,7 +308,7 @@ Fields. Every field listed is present; `null` means not known, never a safe defa
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `schema_version` | integer | `2` |
+| `schema_version` | integer | `3` |
 | `generated_at` | string | RFC 3339 time in UTC, ending `Z` |
 | `tool` | string | `ritvo-inspect` and the package version |
 | `manifest.paths` | strings | Every path the operator named or the inspector checked, found or not |
@@ -331,7 +332,7 @@ Fields. Every field listed is present; `null` means not known, never a safe defa
 | `mcp_servers[].transport` | string | `http` or `stdio` |
 | `mcp_servers[].url` | string or null | For `http`, the scheme, host and port only; never the path, query, fragment, or a user name and password (section 7.1) |
 | `mcp_servers[].command` | string or null | For `stdio`, the executable name only, never its arguments |
-| `mcp_servers[].auth` | object or null | `null` until the server is introspected; then `protected_resource_metadata` (boolean), `authorization_servers` and `scopes_supported` (strings) |
+| `mcp_servers[].auth` | object or null | `null` until the server is introspected, and for a `stdio` server always; then `protected_resource_metadata` (boolean), `authorization_servers` and `scopes_supported` (strings), and `anonymous` (boolean or null: `true` when `tools/list` answered with no credential, `false` when the server asked for one, `null` when it could not be tried) |
 | `tools[].id` | string | `<server id>/<tool name>` for an MCP tool; `<file ID>/<sdk>` for a code tool (section 7.5) |
 | `tools[].source` | string | `mcp` (from introspection or the middleware) or `code` (from the code scan) |
 | `tools[].server` | ID or null | The `mcp_servers[].id` it belongs to; null for a code tool |
@@ -347,7 +348,7 @@ Fields. Every field listed is present; `null` means not known, never a safe defa
 | `findings[].subject` | string | What the finding is about: an agent, server or tool ID, or a credential or environment variable name |
 | `findings[].agents` | IDs | The agents involved, possibly none |
 
-A reader MUST reject a file with another `schema_version`, a missing field or an unknown field, and name the field. A file with `schema_version` 0 was written before `manifest.owner_overlays` existed, and one with `schema_version` 1 before tools found in code (`tools[].source`) existed. Each is rejected with a message to run the inspector again. An MCP tool MUST have `server` and both hashes and no `sdk`, `platform_ref` or `calls`; a code tool MUST have no `server` and MUST have `sdk`, `platform_ref` and at least one call. An inventory MUST NOT contain secret values, raw config text, tokens, prompts, tool descriptions or environment variable values.
+A reader MUST reject a file with another `schema_version`, a missing field or an unknown field, and name the field. A file with `schema_version` 0 was written before `manifest.owner_overlays` existed, one with `schema_version` 1 before tools found in code (`tools[].source`) existed, and one with `schema_version` 2 before `auth.anonymous` existed. Each is rejected with a message to run the inspector again. An MCP tool MUST have `server` and both hashes and no `sdk`, `platform_ref` or `calls`; a code tool MUST have no `server` and MUST have `sdk`, `platform_ref` and at least one call. An inventory MUST NOT contain secret values, raw config text, tokens, prompts, tool descriptions or environment variable values.
 
 ### 4.9 Canonical JSON and hashes
 
@@ -597,9 +598,10 @@ In phase 1 the service has the first three endpoints; asks are phase 2. The serv
 | `ritvo inspect --defaults [--project <dir>]` | Read MCP servers from the well-known client config locations (section 7.1) |
 | `ritvo inspect --config <client>:<file>` | Read MCP servers from one client config file (section 7.1) |
 | `ritvo inspect --code <dir>` | Find agents and environment variable names in Python source (section 7.5) |
-| `ritvo inspect --report` | Also write `report.html` beside the inventory (section 7.2); with `--inventory <file>` and no `--owners`, write only the report |
+| `ritvo inspect --report [--compare <previous.json>] [--redact] [--pdf]` | Also write `report.html` beside the inventory (section 7.2); with `--inventory <file>` and no `--owners`, write only the report; `--compare`, `--redact` and `--pdf` are sections 7.8 to 7.10 |
+| `ritvo inspect --connect <server-id> [--consent <file>]` | Introspect named MCP servers after consent (section 7.6) |
 | `ritvo inspect --owners <agents.csv>` | Merge owners from an intake file into an inventory, with any source or with `--inventory <file>` (section 7.4) |
-| `ritvo import <inventory.json>` | Create a draft change request from an inventory |
+| `ritvo import <inventory.json> [--config <file>] [--out <file>]` | Write a draft change request from an inventory (section 7.7) |
 | `ritvo import-doa <matrix.csv> [--intake <dir>] [--no-input]` | Read a delegation-of-authority matrix exported as CSV, confirm how it is read, and write draft approval bands and roles (section 8.4) |
 | `ritvo init --questionnaire [--out <dir>] [--no-input]` | Ask a short fixed set of questions and write a first draft `ritvo.yaml` with defaults per tier (section 8.7) |
 | `ritvo init --draft <file> --issuer <iss> --audience <aud> --jwks-url <url> [--name <name>] [--secrets <backend>] [--out <file>]` | Complete a draft `ritvo.yaml` for observe mode and make the bundle signing key if there is none (section 6.5) |
@@ -653,7 +655,7 @@ Rules:
 - Never read environment values or print secrets. Config files are parsed in memory; values matching secret patterns are dropped before anything is written.
 - Spawning a stdio MCP server runs the command in the config file. The inspector MUST NOT do so unless the operator passes `--connect` and confirms each server; it SHOULD suggest running in a sandbox.
 - Tier proposals come from MCP annotations: destructive → `high`, read-only → `low`, otherwise `medium`. For a code tool they come from the catalogue in section 7.5. They are proposals, never decisions.
-- Findings are inventory facts, not security verdicts. Rules in v0: `agent.no_owner`, `mcp.no_auth`, `tool.destructive_unowned`, `identity.shared_key_name`. `agent.no_owner` is an agent whose `owner` is null. `identity.shared_key_name` is a credential or key name used by two or more agents. `tool.destructive_unowned` is a tool with proposed tier `high` that is reached by no known agent, or by at least one agent whose `owner` is null; `subject` is the tool and `agents` the reaching agents with no owner. `mcp.no_auth` is defined with introspection (phase 1).
+- Findings are inventory facts, not security verdicts. Rules in v0: `agent.no_owner`, `mcp.no_auth`, `tool.destructive_unowned`, `identity.shared_key_name`. `agent.no_owner` is an agent whose `owner` is null. `identity.shared_key_name` is a credential or key name used by two or more agents. `tool.destructive_unowned` is a tool with proposed tier `high` that is reached by no known agent, or by at least one agent whose `owner` is null; `subject` is the tool and `agents` the reaching agents with no owner. `mcp.no_auth` is an HTTP server whose `auth.anonymous` is `true`; `subject` is the server and `agents` is empty. A server that could not be introspected, or that asked for a credential, is not that finding: not known is not a pass and not a gap.
 
 Feeding Ritvo: `ritvo import inventory.json` creates a draft change request containing new agents (owner unassigned blocks approval), tools with proposed tiers, and no bindings. It goes through the normal sign-off flow and the authority diff. It never edits `ritvo.yaml` directly. `ritvo diagnose` runs the gap rules over the draft. Re-running the inspector and importing again produces a diff of what changed.
 
@@ -741,7 +743,7 @@ Requirements:
 - Findings carry a priority and three fields: what was seen, why it matters, and the next step. Priority ranks by what an agent or server can reach and is not a measure of exploitability. The report says so on the page.
 - Unknown is never shown as safe. A server that was not inspected, a tier that cannot be proposed and a tool list that is missing are shown as unknown, with the reason.
 - Colour never carries meaning alone: every status has a label and a shape. Text meets WCAG AA contrast in light and dark. Tabs work from the keyboard.
-- Print: a print stylesheet uses the light palette and puts each view on its own page. `ritvo inspect --pdf` renders the same file to PDF with a headless Chromium when one is installed (optional extra `ritvo[pdf]`). Without it, the user prints from a browser.
+- Print: a print stylesheet uses the light palette and puts each view on its own page. `ritvo inspect --pdf` renders the same file to PDF with a headless Chromium when one is installed (no Python package is needed, so there is no `ritvo[pdf]` extra). Without it, the user prints from a browser.
 - `--redact` replaces agent, owner, server and tool names with stable short hashes and drops paths and commands, so a report can be shared outside the team.
 - The report never contains secret values, raw configuration text, tokens, prompts or full tool descriptions (hashes only).
 
@@ -760,7 +762,7 @@ Design reference: `docs/design/inspect-report-sample.html` is a sample with fict
 
 #### Rules of the first build
 
-Phase 0 builds the report from one inventory. The comparison with a previous inventory, `--pdf` and `--redact` are phase 1 and are not built.
+Phase 0 builds the report from one inventory; the comparison, `--pdf` and `--redact` are defined in sections 7.8 to 7.10.
 
 - `--report` is an option of `ritvo inspect`. It writes `report.html` in the folder of the inventory the report is built from: the folder of `--out` when the run writes an inventory, or the folder of `--inventory` when `--inventory <file> --report` is given without `--owners`. In that case nothing else is written and the inventory is not changed, and `--out` is refused because nothing is written there. The report is rendered from the inventory file that is hashed, read back from disk. `--inventory` without `--owners` and without `--report` is refused. An inventory that cannot be read is refused and no report is written. An existing `report.html` is replaced.
 - The SHA-256 on the page is that of the inventory file as written or read, in lower-case hex, and is the `sha256` shown on the cover and in the auditor view.
@@ -771,7 +773,7 @@ Phase 0 builds the report from one inventory. The comparison with a previous inv
 - Findings are listed by priority, then in the order `tool.destructive_unowned`, `mcp.no_auth`, `agent.no_owner`, `identity.shared_key_name`, then by subject. Priority 1 ("Fix first") is `tool.destructive_unowned`, `mcp.no_auth`, and `agent.no_owner` for an agent known to reach a tool proposed at the high tier. Every other finding is priority 2 ("Review"). The three fields are written by the tool from the inventory: "Saw" states the facts (for `agent.no_owner`, how many tools found in code the agent reaches and how many are high tier, or that no reach is known), "Why" and "Next" are fixed text per rule.
 - Policy owner view. Decisions needed are derived: name owners for the agents with none (role "Agent sponsor"); confirm that high tier tools ask on every call (role "Policy owner"); decide whether to inspect each server not inspected (role "Platform lead"). The agents table shows, for each agent, the high tier tools it is known to reach and the highest tier among them, or "Unknown" when no reach is known. The reach matrix has a column for each tool that some agent reaches and a row for each agent. The inventory does not record which agent uses which MCP server, so the matrix covers tools found in code only and the page says that reach to MCP servers is unknown, not absent.
 - Security view. Servers that run local code are the stdio servers, with the executable name and whether the scan started them (it did when the ID is in `servers_contacted`). Scopes are listed for HTTP servers; a server not inspected shows "unknown: not inspected" and an inspected one with no scopes shows "none advertised". Credential names are the environment variable names in `manifest.env_names_seen` that end in `_API_KEY`, `_KEY`, `_TOKEN`, `_SECRET`, `_PASSWORD` or `_CREDENTIALS`, together with every agent's `credential`, each with the agents that use it. Names only.
-- Auditor view. The inventory does not record the command line, so the view shows the manifest: tool, scan time, counts of paths, files read and unreadable files (the unreadable paths are listed), servers contacted, registry exports (platform, agents and the first 12 characters of the file hash), owner fields set from an overlay, and the number of environment names. "What this report does not show" always lists runtime traffic, permissions inside a server, approvals and bindings, which agent uses which MCP server, and whether an owner is the right person, and adds a line for each server not inspected. The change section says "Not compared" until the comparison is built. The sign-off block has Prepared by, Reviewed by and Date.
+- Auditor view. The inventory does not record the command line, so the view shows the manifest: tool, scan time, counts of paths, files read and unreadable files (the unreadable paths are listed), servers contacted, registry exports (platform, agents and the first 12 characters of the file hash), owner fields set from an overlay, and the number of environment names. "What this report does not show" always lists runtime traffic, permissions inside a server, approvals and bindings, which agent uses which MCP server, and whether an owner is the right person, and adds a line for each server not inspected. The change section says "Not compared" unless a previous inventory was given (section 7.8). The sign-off block has Prepared by, Reviewed by and Date.
 - Control mapping statuses are "Evidence found", "Partial", "Gap" and "Not assessed". Inventory: not assessed when nothing was found; partial when any server was not inspected or any file was unreadable; otherwise evidence found. Named ownership: not assessed with no agents; evidence found when every agent has an owner; gap when none has; partial otherwise. Access control: not assessed with no HTTP servers; gap when any HTTP server shows no authorization; partial when any is not inspected; otherwise evidence found. Human oversight and logging are always not assessed, because a scan cannot see them.
 - Next commands on the engineer view are only commands that exist in this version: the `--owners` and `--report` run on the inventory, and, for each platform whose export was not read, the export commands of section 7.3. `ritvo import` is not offered until it is built.
 - Text meets a contrast ratio of 4.5 to 1 against its background in the light, dark and print palettes. A test checks every colour pair in the style block.
@@ -894,6 +896,68 @@ Rules:
 - `--out` MUST NOT be inside a `--code` folder. That is refused, and nothing is written.
 - The terminal prints, for each folder, the number of Python files read and the agents and tools found, then the findings by rule.
 - Python only in this version. Other languages are an open item (section 12).
+
+### 7.6 MCP introspection
+
+`ritvo inspect --connect <server-id>` connects to the MCP servers the operator names, reads what they offer, and adds it to the inventory. It is the only place the inspector connects, and it never connects unless it is told to. It needs the `mcp` extra (`pip install ritvo[mcp]`) and the official SDK.
+
+- `--connect` may be given more than once. Each ID MUST be a server read in the same run by `--defaults` or `--config`: only those runs hold the full address or command, which the inventory deliberately does not. An ID that is not one of them is an error that lists the valid IDs, and nothing is written. `--connect` cannot be combined with `--inventory`.
+- Consent. Nothing connects until a person agrees to that server. For each named server, in the order given, the terminal says what will happen and asks `y/N`, with `N` as the default: for an `http` server, "connect to <scheme and host> and ask for its tools, with no credential"; for a `stdio` server, "run <the executable name> with the arguments from your config, then ask it for its tools", with the advice to do so in a sandbox. The arguments, the URL's path and query, and environment values are never printed. `--consent <file>` replaces the prompts for a run that has no terminal: the file is written by a person, `consent_version: 1` and `servers: [<server-id>, ...]`, and the tool never writes it. With `--consent`, a named server that is in the file connects and one that is not is skipped with a message, and there are no prompts at all. A server that is declined or skipped is left exactly as it was and is not in `manifest.servers_contacted`.
+- A `stdio` server is started with the executable and arguments from its config entry, without a shell, in an environment that holds only `PATH`, `HOME`, `USERPROFILE`, `APPDATA`, `SYSTEMROOT`, `TMP` and `TEMP`, each as it is in the inspector's own environment. The `env` values of the config entry are not passed, and neither is anything else of the inspector's environment, so a credential in either never reaches the server. A server that cannot start that way is not introspected, which is recorded as a warning and is not a pass. The server is stopped when the answer has been read.
+- An `http` server is asked first for `/.well-known/oauth-protected-resource` (RFC 9728) at its origin, with no credential: if it answers with a JSON object, `protected_resource_metadata` is `true` and `authorization_servers` and `scopes_supported` are its fields of those names that are lists of strings; if it answers 404, `protected_resource_metadata` is `false`. It is then sent `initialize` and `tools/list` with no credential. If `tools/list` answers, `anonymous` is `true` and the tools are read; if the server answers 401 or 403, `anonymous` is `false` and no tools are known. Any other failure, or no answer within 10 seconds, leaves the server as it was, with a warning that names the server and a reason code and never the response.
+- The tools of an introspected server are written as `source: mcp` tools (section 4.8): `description_hash` and `input_schema_hash` are hashes of the canonical JSON of the description text and of the input schema, and the text itself is never kept; `annotations` are the tool's `readOnlyHint`, `destructiveHint`, `idempotentHint` and `openWorldHint`, each `null` when the server does not give it. The proposed tier is `high` when `destructive` is true; otherwise `low` when `readOnly` is true; otherwise `medium` when at least one of the two is known to be false; otherwise `null`, unknown. It is a proposal only. Tools are written in the order the server listed them.
+- A server contacted is added to `manifest.servers_contacted` once its answer has been read. Findings are worked out again over the whole inventory, including `mcp.no_auth` (section 7). The terminal prints one line for each named server: its ID and `introspected`, `declined`, `skipped` or `failed (<reason code>)`, with the number of tools.
+- An inventory from a run that connected still holds no secret, no tool description, and no URL path.
+
+### 7.7 Import
+
+`ritvo import <inventory.json>` writes a draft change request: a proposal of what to add to `ritvo.yaml`, so that it can go through the sign-off flow (section 5.5) and the authority diff when that exists (phase 3). It reads files only. It never edits `ritvo.yaml`, never applies anything, and never proposes a binding: who may do what is for a person to decide.
+
+- The inventory is read with section 4.8. `--config <file>` is an existing `ritvo.yaml`, read as a draft or complete file (section 4.1), so the proposal holds only what that file does not already have: an agent or tool whose ID is in it is `unchanged` and counted, not listed. Without `--config` everything is new.
+- `--out` is where it is written, `change-request.draft.yaml` by default. It is refused if it exists.
+- The file:
+
+```yaml
+change_request_version: 1
+status: draft
+inventory: { name: inventory.json, sha256: <hex> }
+base: { name: ritvo.yaml, sha256: <hex> }      # or null without --config
+proposed:
+  agents:
+    - { id: acme.research, platform: null, owner: null, owner_team: null, source: code }
+  tools:
+    - { id: demo-mcp/place_order, server: demo-mcp, proposed_tier: high, source: mcp }
+unchanged: { agents: 0, tools: 0 }
+blocked_by:
+  - { rule: agent.owner_missing, subject: acme.research }
+  - { rule: tool.tier_unknown, subject: demo-mcp/list_things }
+```
+
+- An agent with no owner is in `blocked_by` as `agent.owner_missing`: a change request with a new agent that nobody is accountable for cannot be approved. A tool whose `proposed_tier` is null is `tool.tier_unknown`. Each list is in the order of the inventory, and `blocked_by` is agents first and then tools. The file holds IDs, tiers and hashes only: no credential name, no URL, no command and no path.
+- Terminal: the counts proposed and unchanged, the number that block approval, and the path written. Exit status 0 when it is written.
+
+### 7.8 Comparison with a previous scan
+
+`ritvo inspect --compare <previous.json>` compares the inventory of this run with an earlier one, and `--report` then shows the result. It needs a run that writes or reads an inventory (`--report`, with or without `--inventory`). The previous file is read with section 4.8, never changed, and refused if it cannot be read.
+
+- Things are matched by ID. For agents, servers and tools it finds those added, those removed, and those changed. An agent changed is one whose `owner`, `owner_team`, `platform`, `framework` or `credential` differs; a server one whose `transport`, `url` or `auth` differs; a tool one whose `proposed_tier`, `annotations`, `description_hash`, `input_schema_hash` or `reached_by` differs. Findings are matched by `rule` and `subject`: new findings and resolved findings. Lists are in the order of the inventory they come from, removed ones in the order of the previous one.
+- `inventory.diff.json` is written beside the inventory: `diff_version` 1, the name and SHA-256 of both inventories, and the added, removed and changed lists, each changed item with the names of the fields that differ and their old and new values (never a value that the inventory itself does not hold). It is written with `--compare` whether or not `--report` is given, and replaced if it exists. With `--redact` it is written with the same hashed names as the report.
+- The auditor view's "Changed since the previous scan" section lists the same, with counts, and the engineer view's header shows the number of changes. With no `--compare` it says "Not compared. No previous inventory was given."
+- Terminal: one line with the counts added, removed and changed for each of agents, servers and tools, and the new and resolved findings.
+
+### 7.9 Redacting a report
+
+`--redact` makes a report that can leave the team. It changes what is shown and never the inventory file.
+
+- The report is built from a redacted copy of the inventory. In it, every agent ID, agent name, owner, owner team, server ID, tool ID, credential name and environment variable name is replaced by `h-` and the first 8 hex characters of the SHA-256 of the name, so the same name is the same hash everywhere in the report and in the diff. A tool ID `<server>/<name>` is `<hash of server>/<hash of name>`; the SDK name in a code tool's ID, and its calls, are catalogue names and stay. An environment variable name keeps its ending when it ends in `_API_KEY`, `_KEY`, `_TOKEN`, `_SECRET`, `_PASSWORD` or `_CREDENTIALS`, as `h-1a2b3c4d_API_KEY`, so the security view can still tell what it is.
+- Paths and commands are dropped: `manifest.paths` and `manifest.unreadable` become empty lists (the counts stay), `platform_ref` is null, `command` is null and `url` is null.
+- Finding subjects are hashed with the same rule. The inventory's SHA-256 on the page is that of the original file, and the cover says the report is redacted.
+- A hash of a short, guessable name can be guessed. The report says so on the page: `--redact` removes names but is not anonymisation.
+- A test checks that no name of a fixture inventory appears in a redacted report or diff.
+
+### 7.10 PDF
+
+`ritvo inspect --pdf` writes `report.pdf` beside `report.html`, from the same file, and implies `--report`. It needs a Chromium-based browser, found by looking on the path for `chromium`, `chromium-browser`, `google-chrome`, `google-chrome-stable`, `chrome` and `msedge`, and at the usual install places on macOS and Windows. It runs the browser without a shell, headless, with `--print-to-pdf`, `--no-pdf-header-footer` and a temporary profile folder that it removes, on the local file only. Nothing is fetched, because the report has no remote resource. If no browser is found, or the browser fails or writes nothing, the command says so, names `report.html` as the file to print from a browser, and exits non-zero; `report.html` has been written. An existing `report.pdf` is replaced only when the new one has been written whole.
 
 ## 8. Diagnostic
 
@@ -1500,3 +1564,4 @@ Append-only. A change adds a row; earlier rows are not edited.
 | 0.25-draft | 23 November 2026 | The decision service no longer returns the reason for a refused request (6.2): a fixed error code goes to the caller and the reason to the service's log. | Code scanning findings on pull request 45 |
 | 0.26-draft | 24 November 2026 | The MCP middleware, the onboarding commands and the demo defined (phase 1, last part). The refusal result and escalation ID (5.8). A request with no token (5.11). The middleware: one call to protect a server, one to remove it, what it evaluates, how it refuses, how it gets its bundle (5.12). `ritvo init`, `apply` and `check` (6.5) and `ritvo demo` (6.6). The Observe answers the ledger can give, `record.identity` and `record.decisions` (8.3). Controls 1 and 3 for the Cedar engine made exact (5.9). The open item on the SDK's token closed (12). | Decisions: `ritvo init` completes a draft, the demo runs offline in observe mode, the lockfile is built with `uv` |
 | 0.27-draft | 24 November 2026 | The MCP middleware, `ritvo init --draft`, `apply`, `check`, `ritvo demo` and the Observe answers from the ledger built (5.12, 6.5, 6.6, 8.3) and the build status brought up to date (14). Which calls are written to the ledger made exact (5.12); `server.py` of a demo defines `server` and `protection` (6.6). | Pull request for the MCP middleware and demo |
+| 0.28-draft | 25 November 2026 | The rest of phase 1 defined: MCP introspection with `--connect` and per-server consent (7.6), `ritvo import` and the draft change request (7.7), the comparison with a previous scan and `inventory.diff.json` (7.8), `--redact` (7.9) and `--pdf` (7.10). Inventory `schema_version` 3 adds `auth.anonymous` (4.8); `mcp.no_auth` defined (7). No `ritvo[pdf]` extra. CLI rows (6.3). | Decisions: a prompt per server and a consent file, a draft change-request file, `schema_version` 3 |
