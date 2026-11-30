@@ -12,7 +12,7 @@ from ritvo.adapter_contract.bundle import new_seed, private_key
 from ritvo.config.schema import ID_PATTERN, Config
 from ritvo.governance_os.service.approver_auth import (
     approver_jwk,
-    approver_secret,
+    approver_key_path,
     read_approver_keys,
     sign_approver,
 )
@@ -40,11 +40,11 @@ def approver_key(config: Config, base: Path, person: str, secrets: Secrets) -> K
         raise ApprovalError(f"{person[:40]!r} is not a person ID")
     try:
         try:
-            seed = secrets.get(approver_secret(person))
+            seed = secrets.get(approver_key_path(person))
             made = False
         except SecretNotFound:
             seed = new_seed()
-            secrets.set(approver_secret(person), seed)
+            secrets.set(approver_key_path(person), seed)
             made = True
         jwk = approver_jwk(person, private_key(seed).public_key())
     except SecretError as exc:
@@ -82,7 +82,7 @@ def approver_of(config: Config, base: Path, secrets: Secrets, named: str | None)
     found: list[tuple[str, str]] = []
     for person in candidates:
         try:
-            found.append((person, secrets.get(approver_secret(person))))
+            found.append((person, secrets.get(approver_key_path(person))))
         except SecretError:
             continue
     if named is not None and not found:

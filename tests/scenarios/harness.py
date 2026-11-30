@@ -21,7 +21,7 @@ from ritvo.adapter_contract.grant import GRANT_KEY_PATH, grant_public_jwk
 from ritvo.enforcement.mcp_middleware import protect, token_verifier
 from ritvo.governance_os.service.approver_auth import (
     approver_jwk,
-    approver_secret,
+    approver_key_path,
     sign_approver,
 )
 from ritvo.governance_os.service.run import build_service
@@ -90,7 +90,7 @@ class Harness:
         )
         self.seeds = {person: new_seed() for person in APPROVERS}
         for person, seed in self.seeds.items():
-            secrets.set(approver_secret(person), seed)
+            secrets.set(approver_key_path(person), seed)
         (tmp_path / "ritvo-approver-keys.json").write_text(
             json.dumps(
                 {

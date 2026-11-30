@@ -24,7 +24,7 @@ HEADER_TIMESTAMP = "Ritvo-Timestamp"
 HEADER_SIGNATURE = "Ritvo-Signature"
 
 
-def approver_secret(person: str) -> str:
+def approver_key_path(person: str) -> str:
     return f"ritvo/approvers/{person}"
 
 
