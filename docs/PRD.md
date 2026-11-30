@@ -1,6 +1,6 @@
 # Ritvo — Product Requirements (PRD)
 
-Status: draft v0.17 · 24 November 2026 · Owner: SK · Licence: Apache-2.0
+Status: draft v0.18 · 30 November 2026 · Owner: SK · Licence: Apache-2.0
 
 ## 1. Summary
 
@@ -136,10 +136,11 @@ Status of phase 0:
 | State | Items |
 | --- | --- |
 | Built | `ritvo review` with the scoring contract; intake templates and their reader, called by `ritvo diagnose <dir>` with suggested fixes and `--fix`; inventory format; registry exports (`ritvo inspect --registry`); owner overlay (`--owners`); config discovery (`--defaults`, `--config`); help text and remedy hints for export errors; DoA import from the client's own matrix (`ritvo import-doa`); code and environment scan (`ritvo inspect --code`), including tools found in code and which agents reach them; the HTML inspect report from one inventory (`ritvo inspect --report`); the draft `ritvo.yaml`, authority matrix and gap report from `ritvo diagnose` (SPEC 8.5); drafted answers for the three Derive questions the inventory supports (`ritvo review --draft`, SPEC 8.3) and the additive re-run (`--previous`); the `documented` basis and its cap (SPEC 8.1); the interview, as plain prompts that record `asserted` answers (`ritvo review --interview`, SPEC 8.6); questionnaire init (`ritvo init --questionnaire`, SPEC 8.7); repository hygiene and CI |
-| Specified, not built | The report's comparison with a previous scan, PDF and redaction (phase 1); drafted answers for the Observe questions (phase 1); `mcp.no_auth`, which needs MCP introspection (phase 1) |
+| Built in phase 1 | The report's comparison with a previous scan, PDF and redaction; `mcp.no_auth` from MCP introspection; drafted answers for `record.decisions` and `record.identity` from the ledger |
+| Specified, not built | The other Observe answers, which wait for phase 2 |
 | Not started | Nothing in phase 0. The interview runs as a governed agent from phase 2 |
 
-Status of phase 1: built, the foundations (adapter contract v0.2 messages and signing, ledger with `ritvo audit verify` and `export`, secrets interface and providers, `ritvo.yaml` loader). Also built: identity and the principal chain, the signed Cedar bundle and engine with its canary, the evaluation core, the decision service (events, bundle, keys) and the mock control plane. The MCP middleware on the official SDK, `ritvo init --draft`, `apply`, `check`, `ritvo demo` on `examples/mcp-demo` and the Observe answers drafted from the ledger are built, with the lockfile and the Cedar oracle in CI. The exit of phase 1 is met: `ritvo demo` runs, the tests are green, and two answers are drafted from observe-mode records. Not started: MCP introspection (`--connect`), `ritvo import`, the inventory comparison, `--pdf` and `--redact`.
+Status of phase 1: built, the foundations (adapter contract v0.2 messages and signing, ledger with `ritvo audit verify` and `export`, secrets interface and providers, `ritvo.yaml` loader). Also built: identity and the principal chain, the signed Cedar bundle and engine with its canary, the evaluation core, the decision service (events, bundle, keys) and the mock control plane. The MCP middleware on the official SDK, `ritvo init --draft`, `apply`, `check`, `ritvo demo` on `examples/mcp-demo` and the Observe answers drafted from the ledger are built, with the lockfile and the Cedar oracle in CI. The exit of phase 1 is met: `ritvo demo` runs, the tests are green, and two answers are drafted from observe-mode records. MCP introspection with `--connect` and per-server consent, `ritvo import` (a draft change request, never an edit to `ritvo.yaml`), the comparison with a previous scan, `--redact` and `--pdf` are built. Phase 1 is complete.
 
 Where a person is still asked, by phase:
 
@@ -199,3 +200,4 @@ Append-only. A change adds a row; earlier rows are not edited.
 | draft v0.15 | 23 November 2026 | Phase 1 foundations built; status of phase 1 added to section 7. |
 | draft v0.16 | 23 November 2026 | Phase 1 status: policy, identity, decision service and mock built. |
 | draft v0.17 | 24 November 2026 | Phase 1 status: the middleware, onboarding commands, demo and ledger-drafted answers built. |
+| draft v0.18 | 30 November 2026 | Phase 1 complete: MCP introspection, `mcp.no_auth`, `ritvo import`, the comparison, redaction and PDF built (section 7). |

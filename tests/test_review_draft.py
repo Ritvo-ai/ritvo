@@ -54,7 +54,7 @@ def _tool(name: str, tier: str | None, reached_by: list[str]) -> dict[str, Any]:
 
 def _data(agents: list[dict[str, Any]], tools: list[dict[str, Any]]) -> dict[str, Any]:
     return {
-        "schema_version": 2,
+        "schema_version": 3,
         "generated_at": "2026-10-13T09:30:00Z",
         "tool": "ritvo-inspect 0.1.0",
         "manifest": {
