@@ -62,7 +62,9 @@ class Ledger:
             raise LedgerError(f"cannot open the ledger {path.name}: {exc}") from None
 
     def close(self) -> None:
-        self._db.close()
+        """Close the store. A write in progress on another thread finishes first."""
+        with self._lock:
+            self._db.close()
 
     def append(self, event: LedgerEvent) -> Entry:
         """Redact, chain and store an event. An `event_id` already stored writes nothing."""
@@ -95,10 +97,11 @@ class Ledger:
         return Entry(cursor.lastrowid, LedgerEntry.model_validate(body))
 
     def contains(self, event_id: str) -> bool:
-        return (
-            self._db.execute("SELECT 1 FROM ledger WHERE event_id = ?", (event_id,)).fetchone()
-            is not None
-        )
+        with self._lock:
+            row = self._db.execute(
+                "SELECT 1 FROM ledger WHERE event_id = ?", (event_id,)
+            ).fetchone()
+        return row is not None
 
     def rows(self) -> Iterator[tuple[int, str, str]]:
         with self._lock:

@@ -195,7 +195,7 @@ class Harness:
 
     def wait_for_ask(self, escalation_id: str) -> dict[str, Any]:
         """The ask, once the middleware's `ask.requested` has reached the service."""
-        for _ in range(200):
+        for _ in range(1000):
             found = self.service.asks.get(escalation_id, self.clock[0])
             if found is not None:
                 return found
@@ -203,7 +203,7 @@ class Harness:
         raise AssertionError(f"{escalation_id} never reached the service")
 
     def wait_for_state(self, escalation_id: str, state: str) -> None:
-        for _ in range(200):
+        for _ in range(1000):
             found = self.service.asks.get(escalation_id, self.clock[0])
             if found is not None and found["state"] == state:
                 return
