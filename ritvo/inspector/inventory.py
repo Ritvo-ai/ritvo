@@ -16,7 +16,7 @@ from pydantic import (
     model_validator,
 )
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 # The ID rule of docs/SPEC.md section 8.2.
 ID_PATTERN = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
@@ -77,6 +77,7 @@ class Auth(_Model):
     protected_resource_metadata: StrictBool
     authorization_servers: list[StrictStr]
     scopes_supported: list[StrictStr]
+    anonymous: StrictBool | None
 
 
 class McpServer(_Model):
@@ -168,7 +169,11 @@ def _problems(exc: ValidationError) -> str:
     return "; ".join(problems)
 
 
-_OLD_VERSIONS = {0: "manifest.owner_overlays", 1: "tools found in code (tools[].source)"}
+_OLD_VERSIONS = {
+    0: "manifest.owner_overlays",
+    1: "tools found in code (tools[].source)",
+    2: "auth.anonymous",
+}
 
 
 def load_inventory(path: Path) -> Inventory:

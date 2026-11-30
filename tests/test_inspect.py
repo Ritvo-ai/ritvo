@@ -490,11 +490,11 @@ def test_inventory_round_trip(tmp_path: Path) -> None:
     assert inventory.model_dump(mode="json") == data
 
 
-@pytest.mark.parametrize("version", [3, "2", True, 2.0, None])
+@pytest.mark.parametrize("version", [4, "3", True, 3.0, None])
 def test_inventory_rejects_other_schema_version(tmp_path: Path, version: object) -> None:
     data = _inventory_data(tmp_path)
     data["schema_version"] = version
-    assert "schema_version must be 2" in _load(tmp_path, data)
+    assert "schema_version must be 3" in _load(tmp_path, data)
 
 
 def test_inventory_rejects_version_1_with_a_rerun_message(tmp_path: Path) -> None:
@@ -502,7 +502,7 @@ def test_inventory_rejects_version_1_with_a_rerun_message(tmp_path: Path) -> Non
     data["schema_version"] = 1
     message = _load(tmp_path, data)
     assert "has schema_version 1, written before tools found in code" in message
-    assert "write a version 2 inventory" in message
+    assert "write a version 3 inventory" in message
 
 
 def test_inventory_rejects_version_0_with_a_rerun_message(tmp_path: Path) -> None:
@@ -517,7 +517,7 @@ def test_inventory_rejects_version_0_with_a_rerun_message(tmp_path: Path) -> Non
 def test_inventory_model_rejects_other_schema_version(tmp_path: Path) -> None:
     data = _inventory_data(tmp_path)
     data["schema_version"] = 0
-    with pytest.raises(ValidationError, match="schema_version must be 2"):
+    with pytest.raises(ValidationError, match="schema_version must be 3"):
         Inventory.model_validate(data)
 
 
@@ -619,3 +619,11 @@ def test_no_network_no_governance_imports(package: str) -> None:
             if isinstance(node, ast.ImportFrom) and node.module == "os":
                 names = [alias.name for alias in node.names]
                 assert not {"environ", "getenv"} & set(names), source
+
+
+def test_inventory_rejects_version_2_with_a_rerun_message(tmp_path: Path) -> None:
+    data = _inventory_data(tmp_path)
+    data["schema_version"] = 2
+    message = _load(tmp_path, data)
+    assert "has schema_version 2, written before auth.anonymous existed" in message
+    assert "run the inspector again" in message

@@ -1,6 +1,7 @@
 """The `ritvo` command line."""
 
 import hashlib
+import json
 import os
 from collections.abc import Callable
 from datetime import UTC, datetime
@@ -16,6 +17,9 @@ from ritvo.cli.onboarding import (
     check_config,
     init_config,
 )
+from ritvo.cli.pdf import PdfError, render_pdf
+from ritvo.config.load import ConfigError as ConfigLoadError
+from ritvo.config.load import load_config
 from ritvo.connectors.registry.common import RegistryError
 from ritvo.diagnostic.doa.draft import build_draft, draft_path, write_draft
 from ritvo.diagnostic.doa.draft import read_draft as read_doa_draft
@@ -58,10 +62,12 @@ from ritvo.diagnostic.review.scoring import (
     load_answers,
     score,
 )
+from ritvo.inspector import change_request as change_request_module
 from ritvo.inspector.code import CodeError, add_agents, is_inside, scan_code
 from ritvo.inspector.config import (
     CLIENTS,
     ConfigError,
+    ConfigRun,
     Location,
     add_servers,
     config_location,
@@ -70,8 +76,18 @@ from ritvo.inspector.config import (
     read_configs,
     system_name,
 )
+from ritvo.inspector.diff import counts as diff_counts
+from ritvo.inspector.diff import diff_inventories
+from ritvo.inspector.introspect import (
+    Consent,
+    IntrospectError,
+    ServerResult,
+    apply_results,
+    run_introspection,
+)
 from ritvo.inspector.inventory import ID_PATTERN, InventoryError, load_inventory, write_inventory
 from ritvo.inspector.owners import OverlayError, apply_overlay, read_overlay
+from ritvo.inspector.redact import Names, redact_diff, redact_inventory
 from ritvo.inspector.registry import EXPORTS, FileResult, inspect_registry, parse_source
 from ritvo.inspector.report import sha256_of
 from ritvo.inspector.report import write_report as write_inspect_report
@@ -713,6 +729,10 @@ def _same_file(a: Path, b: Path) -> bool:
     return a.resolve() == b.resolve()
 
 
+def reads_configs_requested(defaults: bool, config: list[str] | None) -> bool:
+    return defaults or bool(config)
+
+
 @app.command(
     epilog=f"Export each file with the platform's own tool first:\n\n{_EXPORTS_HELP}",
 )
@@ -785,17 +805,62 @@ def inspect(
             "alone (SPEC 7.2). With --inventory and no --owners, only the report is written.",
         ),
     ] = False,
+    connect: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--connect",
+            metavar="<server-id>",
+            help="Introspect this MCP server, after you agree to it (SPEC 7.6). Repeatable. "
+            "Needs --defaults or --config and the mcp extra.",
+        ),
+    ] = None,
+    consent: Annotated[
+        Path | None,
+        typer.Option(
+            "--consent",
+            exists=True,
+            dir_okay=False,
+            help="A file you wrote that lists the server IDs you agree to, instead of prompts.",
+        ),
+    ] = None,
+    compare: Annotated[
+        Path | None,
+        typer.Option(
+            "--compare",
+            exists=True,
+            dir_okay=False,
+            metavar="<previous.json>",
+            help="Compare with an earlier inventory and write inventory.diff.json (SPEC 7.8).",
+        ),
+    ] = None,
+    redact: Annotated[
+        bool,
+        typer.Option("--redact", help="Hash names and drop paths and commands (SPEC 7.9)."),
+    ] = False,
+    pdf: Annotated[
+        bool,
+        typer.Option("--pdf", help="Also write report.pdf with a headless Chromium (SPEC 7.10)."),
+    ] = False,
     out: Annotated[
         Path,
         typer.Option("--out", dir_okay=False, help="Where to write the inventory."),
     ] = Path("inventory.json"),
 ) -> None:
     """Write inventory.json from files only. Read-only and local; never calls a platform."""
+    report = report or pdf
+    if connect and not reads_configs_requested(defaults, config):
+        _fail("--connect needs --defaults or --config: only they read a server's full address")
+    if connect and inventory is not None:
+        _fail("--connect cannot be combined with --inventory")
+    if consent is not None and not connect:
+        _fail("--consent needs --connect")
+    if redact and not (report or compare):
+        _fail("--redact needs --report, --pdf or --compare")
     reads_configs = defaults or bool(config)
     if (registry or reads_configs or code) and inventory is not None:
         _fail("--inventory cannot be combined with --registry, --code, --defaults or --config")
-    if inventory is not None and owners is None and not report:
-        _fail("--inventory needs --owners or --report")
+    if inventory is not None and owners is None and not report and compare is None:
+        _fail("--inventory needs --owners, --report or --compare")
     if inventory is not None and owners is None and _given(ctx, "out"):
         _fail(
             "--out cannot be used with --inventory and --report alone; "
@@ -856,11 +921,21 @@ def inspect(
             base = add_agents(base, scanned)
         if base is not None:
             result = base
+        if connect and configs is not None:
+            results = _introspect(result, configs, connect, consent)
+            result = apply_results(result, results)
         if overlay is not None:
             applied = apply_overlay(result, overlay)
             result = applied.inventory
             warnings += applied.warnings
-    except (RegistryError, ConfigError, CodeError, OverlayError, InventoryError) as exc:
+    except (
+        RegistryError,
+        ConfigError,
+        CodeError,
+        OverlayError,
+        InventoryError,
+        IntrospectError,
+    ) as exc:
         _fail(str(exc))
     for key in unresolved:
         typer.echo(f"warning: {key}: not checked, APPDATA is not set", err=True)
@@ -892,11 +967,9 @@ def inspect(
         typer.echo(f"{rule}: {count} ({_FINDING_TEXT[rule]})")
     if rewrites:
         typer.echo(f"Wrote {out}")
-    if report:
+    if report or compare is not None:
         source = out if rewrites or inventory is None else inventory
-        report_file = source.with_name("report.html")
-        write_inspect_report(load_inventory(source), sha256_of(source), report_file)
-        typer.echo(f"Wrote {report_file}")
+        _finish(source, compare, report, redact, pdf)
 
 
 LedgerOption = Annotated[
@@ -1022,3 +1095,133 @@ def demo(
         typer.echo(f"  {question}: {answer}  ({note})")
     if result.workspace is not None:
         typer.echo(f"Workspace kept at {result.workspace}")
+
+
+def _introspect(
+    base: object, configs: ConfigRun, connect: list[str], consent: Path | None
+) -> list[ServerResult]:
+    """Introspect the named servers, each after a person's agreement (SPEC 7.6)."""
+    import yaml
+
+    from ritvo.inspector.inventory import McpServer
+
+    agreed: set[str] | None = None
+    if consent is not None:
+        try:
+            data = yaml.safe_load(consent.read_text(encoding="utf-8"))
+            servers = data["servers"]
+            if data["consent_version"] != 1 or not (
+                isinstance(servers, list) and all(isinstance(i, str) for i in servers)
+            ):
+                raise ValueError
+            agreed = set(data["servers"])
+        except (OSError, UnicodeDecodeError, yaml.YAMLError, KeyError, TypeError, ValueError):
+            _fail("the consent file must hold consent_version: 1 and a list called servers")
+
+    def decide(server: McpServer) -> Consent:
+        if agreed is not None:
+            return "yes" if server.id in agreed else "skipped"
+        if server.transport == "http":
+            origin = server.url or "the server"
+            what = f"connect to {origin} and ask for its tools, with no credential"
+        else:
+            what = (
+                f"run {server.command} with the arguments from your config, then ask it for its "
+                "tools. A server runs your config's command; do this in a sandbox if you can"
+            )
+        return (
+            "yes" if typer.confirm(f"{server.id}: {what}. Go ahead?", default=False) else "declined"
+        )
+
+    try:
+        results = run_introspection(configs.servers, configs.connect, connect, decide)
+    except ModuleNotFoundError:
+        _fail("--connect needs the mcp extra: pip install ritvo[mcp]")
+    for item in results:
+        detail = {"introspected": f"introspected, {len(item.tools)} tools"}.get(
+            item.status, f"failed ({item.reason})" if item.status == "failed" else item.status
+        )
+        typer.echo(f"connect {item.server_id}: {detail}")
+    return results
+
+
+def _finish(source: Path, compare: Path | None, report: bool, redact: bool, pdf: bool) -> None:
+    """The comparison, the report and the PDF, all built from the inventory file on disk."""
+    current = load_inventory(source)
+    current_sha = sha256_of(source)
+    diff = None
+    names = None
+    if compare is not None:
+        try:
+            previous = load_inventory(compare)
+        except InventoryError as exc:
+            _fail(str(exc))
+        previous_sha = sha256_of(compare)
+        diff = diff_inventories(
+            previous,
+            current,
+            {"name": compare.name, "sha256": previous_sha},
+            {"name": source.name, "sha256": current_sha},
+        )
+        names = Names(previous, current) if redact else None
+        written = redact_diff(diff, names) if names is not None else diff
+        diff_file = source.with_name("inventory.diff.json")
+        diff_file.write_text(json.dumps(written, indent=2) + "\n", encoding="utf-8", newline="\n")
+        for label, (added, removed, changed) in diff_counts(diff).items():
+            typer.echo(f"{label}: {added} added, {removed} removed, {changed} changed")
+        findings = diff["findings"]
+        typer.echo(f"findings: {len(findings['new'])} new, {len(findings['resolved'])} resolved")
+        typer.echo(f"Wrote {diff_file}")
+        if redact:
+            diff = written
+    if not report:
+        return
+    shown = current
+    if redact:
+        names = names or Names(current)
+        shown = redact_inventory(current, names)
+    report_file = source.with_name("report.html")
+    write_inspect_report(shown, current_sha, report_file, diff, redact)
+    typer.echo(f"Wrote {report_file}")
+    if pdf:
+        try:
+            render_pdf(report_file, report_file.with_name("report.pdf"))
+        except PdfError as exc:
+            typer.echo(f"error: {exc}. Print {report_file} from a browser instead.", err=True)
+            raise typer.Exit(1) from None
+        typer.echo(f"Wrote {report_file.with_name('report.pdf')}")
+
+
+@app.command("import")
+def import_inventory(
+    inventory: Annotated[Path, typer.Argument(exists=True, dir_okay=False, help="inventory.json")],
+    config: Annotated[
+        Path | None,
+        typer.Option("--config", exists=True, dir_okay=False, help="An existing ritvo.yaml."),
+    ] = None,
+    out: Annotated[
+        Path, typer.Option("--out", dir_okay=False, help="Where to write the change request.")
+    ] = Path(change_request_module.DEFAULT_NAME),
+) -> None:
+    """Write a draft change request from an inventory. It never edits ritvo.yaml."""
+    try:
+        loaded = load_inventory(inventory)
+        existing = load_config(config, draft=True) if config is not None else None
+        data = change_request_module.build(
+            loaded,
+            inventory.name,
+            sha256_of(inventory),
+            existing,
+            config.name if config else None,
+            sha256_of(config) if config else None,
+        )
+        change_request_module.write(data, out)
+    except (InventoryError, ConfigLoadError, change_request_module.ImportError_) as exc:
+        _fail(str(exc))
+    proposed = data["proposed"]
+    typer.echo(
+        f"proposed: {len(proposed['agents'])} agents, {len(proposed['tools'])} tools; "
+        f"unchanged: {data['unchanged']['agents']} agents, {data['unchanged']['tools']} tools"
+    )
+    typer.echo(f"{len(data['blocked_by'])} block approval until they are settled")
+    typer.echo(f"Wrote {out}")

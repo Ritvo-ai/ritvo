@@ -192,6 +192,8 @@ ul.note { margin: 0; padding-left: 28px; display: grid; gap: 6px; }
       <dt>Tool</dt><dd>{{ inventory.tool }}</dd>
       <dt>Scope</dt><dd>{{ m.paths | length }} paths · {{ m.files_read }} files read</dd>
       <dt>Inventory</dt><dd>sha256 {{ sha256 }}</dd>
+      {% if redacted %}<dt>Redacted</dt><dd>Names are replaced by hashes; paths and commands are removed. This removes names and is not anonymisation: a hash of a short, guessable name can be guessed.</dd>{% endif %}
+      {% if changes %}<dt>Changes</dt><dd>{{ changes.count }} since the previous scan</dd>{% endif %}
     </dl>
   </header>
 
@@ -270,7 +272,7 @@ ul.note { margin: 0; padding-left: 28px; display: grid; gap: 6px; }
         <div class="block">
           <h3>Next</h3>
 <pre>ritvo inspect --inventory inventory.json --owners agents.csv --report</pre>
-          <p class="note">Sets owners from an intake file and writes this report again. Import into a draft change request arrives in a later phase; nothing changes in <code>ritvo.yaml</code> until the owning teams sign it off.</p>
+          <p class="note">Sets owners from an intake file and writes this report again. <code>ritvo import inventory.json</code> writes a draft change request from the inventory; nothing changes in <code>ritvo.yaml</code> until the owning teams sign it off.</p>
           {% if exports %}
           <p class="note">To add agents from a platform registry, export its list first:</p>
           {% for export in exports %}
@@ -419,7 +421,23 @@ ul.note { margin: 0; padding-left: 28px; display: grid; gap: 6px; }
       </div>
       <div class="block">
         <h3>Changed since the previous scan</h3>
+        {% if not changes %}
         <p class="empty">Not compared. No previous inventory was given.</p>
+        {% elif changes.count == 0 %}
+        <p class="empty">Compared with the scan of sha256 {{ changes.previous.sha256[:12] }}: nothing changed.</p>
+        {% else %}
+        <p>Compared with the scan of sha256 {{ changes.previous.sha256[:12] }}.</p>
+        <div class="tablewrap" tabindex="0"><table>
+          <thead><tr><th>Reading</th><th>Added</th><th>Removed</th><th>Changed</th></tr></thead>
+          <tbody>
+          {% for row in changes.rows %}
+          <tr><td>{{ row.label }}</td><td>{{ row.added | join(", ") or "none" }}</td><td>{{ row.removed | join(", ") or "none" }}</td><td>{% for change in row.changed %}{{ change.id }} ({{ change.fields }}){% if not loop.last %}; {% endif %}{% else %}none{% endfor %}</td></tr>
+          {% endfor %}
+          <tr><td>New findings</td><td colspan="3">{% for f in changes.new_findings %}{{ f.rule }} on {{ f.subject }}{% if not loop.last %}; {% endif %}{% else %}none{% endfor %}</td></tr>
+          <tr><td>Resolved findings</td><td colspan="3">{% for f in changes.resolved_findings %}{{ f.rule }} on {{ f.subject }}{% if not loop.last %}; {% endif %}{% else %}none{% endfor %}</td></tr>
+          </tbody>
+        </table></div>
+        {% endif %}
       </div>
       <div class="block">
         <h3>Starter control mapping</h3>

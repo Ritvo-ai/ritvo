@@ -336,7 +336,47 @@ def _credentials(inventory: Inventory) -> list[dict[str, Any]]:
     ]
 
 
-def build(inventory: Inventory, sha256: str) -> dict[str, Any]:
+_SECTIONS = (("agents", "Agents"), ("servers", "MCP servers"), ("tools", "Tools"))
+
+
+def _changes(diff: dict[str, Any] | None) -> dict[str, Any] | None:
+    """The comparison as the page shows it, or None when nothing was compared."""
+    if diff is None:
+        return None
+    rows = []
+    for key, label in _SECTIONS:
+        part = diff[key]
+        rows.append(
+            {
+                "label": label,
+                "added": part["added"],
+                "removed": part["removed"],
+                "changed": [
+                    {
+                        "id": change["id"],
+                        "fields": ", ".join(item["field"] for item in change["fields"]),
+                    }
+                    for change in part["changed"]
+                ],
+            }
+        )
+    return {
+        "previous": diff["previous"],
+        "rows": rows,
+        "new_findings": diff["findings"]["new"],
+        "resolved_findings": diff["findings"]["resolved"],
+        "count": sum(len(r["added"]) + len(r["removed"]) + len(r["changed"]) for r in rows)
+        + len(diff["findings"]["new"])
+        + len(diff["findings"]["resolved"]),
+    }
+
+
+def build(
+    inventory: Inventory,
+    sha256: str,
+    diff: dict[str, Any] | None = None,
+    redacted: bool = False,
+) -> dict[str, Any]:
     reach = _reach(inventory)
     servers = _server_rows(inventory)
     findings = _findings(inventory, reach)
@@ -404,16 +444,29 @@ def build(inventory: Inventory, sha256: str) -> dict[str, Any]:
         ],
         "tiers": TIERS,
         "uninspected": uninspected,
+        "redacted": redacted,
+        "changes": _changes(diff),
     }
 
 
-def render_html(inventory: Inventory, sha256: str) -> str:
-    return _ENV.get_template("report.html.j2").render(**build(inventory, sha256))
+def render_html(
+    inventory: Inventory,
+    sha256: str,
+    diff: dict[str, Any] | None = None,
+    redacted: bool = False,
+) -> str:
+    return _ENV.get_template("report.html.j2").render(**build(inventory, sha256, diff, redacted))
 
 
 def sha256_of(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def write_report(inventory: Inventory, sha256: str, out: Path) -> None:
-    out.write_text(render_html(inventory, sha256), encoding="utf-8", newline="\n")
+def write_report(
+    inventory: Inventory,
+    sha256: str,
+    out: Path,
+    diff: dict[str, Any] | None = None,
+    redacted: bool = False,
+) -> None:
+    out.write_text(render_html(inventory, sha256, diff, redacted), encoding="utf-8", newline="\n")

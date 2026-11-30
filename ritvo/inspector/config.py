@@ -52,9 +52,18 @@ class LocationResult:
     servers: int
 
 
+@dataclass(frozen=True)
+class ConnectInfo:
+    """What it takes to connect to a server. Held in memory for --connect, never written."""
+
+    url: str | None
+    argv: tuple[str, ...] | None
+
+
 @dataclass
 class ConfigRun:
     servers: list[McpServer] = field(default_factory=list)
+    connect: dict[str, ConnectInfo] = field(default_factory=dict)
     paths: list[str] = field(default_factory=list)
     files_read: int = 0
     unreadable: list[str] = field(default_factory=list)
@@ -266,6 +275,16 @@ class _Reader:
             count += 1
             suffix = f"-{count}"
             server_id = base[: 64 - len(suffix)] + suffix
+        args = entry.get("args")
+        argv: tuple[str, ...] | None = None
+        if transport == "stdio" and command is not None:
+            extra = [a for a in args if isinstance(a, str)] if isinstance(args, list) else []
+            argv = (
+                (command, *extra) if extra or " " not in command.strip() else tuple(command.split())
+            )
+        self.run.connect[server_id] = ConnectInfo(
+            url=url if transport == "http" else None, argv=argv
+        )
         return McpServer(
             id=server_id,
             source="config",

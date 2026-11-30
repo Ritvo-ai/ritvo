@@ -66,7 +66,7 @@ def _mcp_tool(server: str, name: str, tier: str | None, destructive: bool) -> di
 
 def _inventory_data() -> dict[str, Any]:
     return {
-        "schema_version": 2,
+        "schema_version": 3,
         "generated_at": "2026-10-13T09:30:00Z",
         "tool": "ritvo-inspect 0.0.1.dev0",
         "manifest": {
@@ -89,6 +89,7 @@ def _inventory_data() -> dict[str, Any]:
                 "http",
                 {
                     "protected_resource_metadata": True,
+                    "anonymous": False,
                     "authorization_servers": ["https://idp.example.com"],
                     "scopes_supported": ["ledger:read"],
                 },
@@ -98,6 +99,7 @@ def _inventory_data() -> dict[str, Any]:
                 "http",
                 {
                     "protected_resource_metadata": False,
+                    "anonymous": None,
                     "authorization_servers": [],
                     "scopes_supported": [],
                 },
@@ -427,7 +429,7 @@ def test_cli_report_is_not_written_without_the_flag(tmp_path: Path) -> None:
     source = _write_inventory(tmp_path / "inventory.json")
     result = runner.invoke(app, ["inspect", "--inventory", str(source)])
     assert result.exit_code == 1
-    assert "--inventory needs --owners or --report" in result.output
+    assert "--inventory needs --owners, --report or --compare" in result.output
     assert not (tmp_path / "report.html").exists()
 
 
