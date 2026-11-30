@@ -185,6 +185,7 @@ def test_a_message_the_governance_os_sends_is_refused(service: Service) -> None:
             "decision.resolved",
             {
                 "request_fingerprint": HASH,
+                "escalation_id": "esc-0123456789ab",
                 "outcome": "reject",
                 "approver": "bob",
                 "rationale_ref": None,

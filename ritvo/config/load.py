@@ -87,6 +87,19 @@ def _check(config: Config, draft: bool) -> list[str]:
         for person in holders:
             if not isinstance(person, str) or not _ID.fullmatch(person):
                 problems.append(f"roles.{_short(name)}: holders are person IDs")
+    people: set[str] = set()
+    subjects: set[tuple[str, str]] = set()
+    for index, entry in enumerate(config.people):
+        if entry.id in people:
+            problems.append(f"people.{index}.id: repeated ID {_short(entry.id)}")
+        people.add(entry.id)
+        for number, subject in enumerate(entry.subjects):
+            key = (subject.issuer, subject.id)
+            if key in subjects:
+                problems.append(
+                    f"people.{index}.subjects.{number}: listed under more than one person"
+                )
+            subjects.add(key)
     if config.identity is not None:
         for index, issuer in enumerate(config.identity.issuers):
             if issuer.claims_map is None and config.identity.claims_map is None:

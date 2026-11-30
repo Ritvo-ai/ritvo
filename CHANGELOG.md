@@ -51,6 +51,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `ritvo inspect --compare <previous.json>`: compares with an earlier inventory, writes `inventory.diff.json` and shows the changes in the report.
 - `ritvo inspect --redact`: hashes names and drops paths and commands in the report and the comparison.
 - `ritvo inspect --pdf`: also writes `report.pdf` with a headless Chromium when one is installed.
+- Grants: on approval the decision service mints a signed, single-use grant (Ed25519 compact JWS) bound to the request fingerprint, the principal and its token, the tool and the parameters, for the enforcement point that raised the ask. It is signed with its own key, separate from the bundle key; enforcement points trust only `grants.keys`.
+- Asks: the decision service keeps asks in their own store, picks the ladder from the tool's approval bands or its tier, moves an unanswered ask up after each step's timeout, expires it at its TTL, joins retries of the same request and links a changed one to the open ask before it. Every change is written to the service's own ledger.
+- Separation of duties: an agent's owner and the requester (matched through the new `people` section) cannot approve above the low tier; holders of the current or a later step may decide; a high approval needs a written rationale.
+- The MCP middleware accepts a grant in `_meta` under `ai.ritvo/grant`, fetches and holds grants for the asks it raised, checks each one (signature, audience, request, expiry, single use) and records its use before the call runs. A grant it holds still works when the decision service is down.
+- `ritvo serve` runs the decision service on a loopback or private address, with `/v1/decisions` for enforcement points and `/v1/asks` for approvers. `ritvo approver key <person>` makes an approver's key; `ritvo approve --list` and `ritvo approve <id> [--reject] [--rationale]` decide asks, signed with that key.
+- `ritvo check` checks the grant key, that every ladder's roles have holders, a TTL shorter than its ladder, `people` issuers, and approver keys held by people with no role.
+- Scenarios S11 to S21 of the conformance suite run in CI against the MCP middleware and the decision service (`tests/scenarios/`).
+- Runtime dependency uvicorn (BSD-3-Clause).
 - Supply chain controls for the Cedar engine: a hash-pinned `requirements.lock`, `pip-audit`, a CycloneDX SBOM, and a CI job that checks `cedarpy` against the official Cedar command line tool.
 - Runtime dependencies cedarpy, cryptography, FastAPI, httpx, Jinja2, keyring, PyJWT, Pydantic, PyYAML and rfc8785 (all MIT, BSD or Apache-2.0).
 - Continuous integration on Linux, macOS and Windows: lint, type check, tests, licence check, secret scan, wheel build and install test, CodeQL, and commit hygiene.
@@ -58,6 +66,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Changed
 
+- The escalation ID of an ask is now `esc-` and 12 hex characters over the request fingerprint and the principal digest, so the same request with a new token is a new ask. `decision.resolved` carries `escalation_id`, and the decision service refuses a message whose `source` is not the key that signed it.
 - Version set to 0.0.1.dev0, a pre-alpha placeholder release that reserves the package name on PyPI.
 - Spec 0.2-draft: separate `unknown` from `gap` with a `needs_validation` level, add answer provenance and evidence coverage, define drafted answers and assisted drafting.
 - Spec 0.15-draft: add a `documented` basis to answer provenance, ranked below `observed` and `derived`, and cap an area at `partial` when none of its answered questions is `observed` or `derived`. Not built yet.

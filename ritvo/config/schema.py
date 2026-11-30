@@ -1,5 +1,6 @@
 """The shape of ritvo.yaml (docs/SPEC.md section 4.1). Whole-file rules are in load."""
 
+import ipaddress
 from typing import Annotated, Literal
 
 from pydantic import (
@@ -148,6 +149,55 @@ class DecisionService(_Model):
     key: Annotated[StrictStr, Field(pattern=r"^secret://\S+$")]
 
 
+class PersonSubject(_Model):
+    issuer: Id
+    id: StrictStr
+
+
+class Person(_Model):
+    """A person and the token subjects that are them (docs/SPEC.md section 5.4)."""
+
+    id: Id
+    subjects: list[PersonSubject] = Field(default_factory=list)
+
+
+class GrantsConfig(_Model):
+    path: StrictStr = "ritvo-grants.db"
+    keys: StrictStr = "ritvo-grant-keys.json"
+
+
+_PRIVATE = [
+    ipaddress.ip_network(net)
+    for net in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7")
+]
+
+
+def is_local_or_private(host: str) -> bool:
+    """A loopback or private (RFC 1918 or RFC 4193) address, or `localhost`."""
+    if host == "localhost":
+        return True
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return address.is_loopback or any(address in net for net in _PRIVATE)
+
+
+class ServiceConfig(_Model):
+    host: StrictStr = "127.0.0.1"
+    port: Annotated[StrictInt, Field(ge=1, le=65535)] = 8740
+    asks: StrictStr = "ritvo-asks.db"
+    ledger: StrictStr = "ritvo-service-ledger.db"
+    approver_keys: StrictStr = "ritvo-approver-keys.json"
+
+    @field_validator("host")
+    @classmethod
+    def _local(cls, host: str) -> str:
+        if not is_local_or_private(host):
+            raise ValueError("must be a loopback or private address")
+        return host
+
+
 class Config(_Model):
     mode: Literal["observe", "enforce"] | None = None
     profile: Literal["local", "cloud"] | None = None
@@ -164,6 +214,9 @@ class Config(_Model):
     bundle: BundleConfig = Field(default_factory=BundleConfig)
     decision_service: DecisionService | None = None
     fail_open_low: bool = False
+    people: list[Person] = Field(default_factory=list)
+    grants: GrantsConfig = Field(default_factory=GrantsConfig)
+    service: ServiceConfig = Field(default_factory=ServiceConfig)
 
     def role_holders(self) -> dict[str, list[str]]:
         """Role name to person IDs. A single ID is a list of one."""

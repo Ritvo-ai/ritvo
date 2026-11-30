@@ -37,3 +37,9 @@ def request_fingerprint(
 
 def principal_digest(principal: Principal) -> str:
     return sha256_ref(principal.model_dump(mode="json"))
+
+
+def escalation_id(fingerprint: str, digest: str) -> str:
+    """`esc-` and 12 hex characters over the fingerprint and principal digest (section 5.8)."""
+    ref = sha256_ref({"fingerprint": fingerprint, "principal_digest": digest})
+    return "esc-" + ref.removeprefix("sha256:")[:12]

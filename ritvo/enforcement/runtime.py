@@ -3,6 +3,7 @@
 import json
 import logging
 import os
+import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -12,13 +13,14 @@ import httpx
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 from ritvo.adapter_contract.bundle import trusted_keys
-from ritvo.adapter_contract.messages import Message, encode
+from ritvo.adapter_contract.messages import DecisionResolved, Message, decode, encode
 from ritvo.adapter_contract.signing import sign
 from ritvo.config.load import load_config
 from ritvo.config.schema import ClaimsMap, Config
 from ritvo.enforcement.bundles.fetch import fetch_latest
 from ritvo.enforcement.bundles.store import BundleStore
 from ritvo.enforcement.evaluate import Evaluator
+from ritvo.enforcement.grants import GrantStore, GrantStoreError
 from ritvo.enforcement.identity.jwks import JwksSource
 from ritvo.enforcement.identity.tokens import Issuer, TokenValidator
 from ritvo.ledger.redact import REDACTOR, RedactingFilter
@@ -29,6 +31,8 @@ from ritvo.secrets.providers import from_backend
 
 log = logging.getLogger("ritvo.enforcement")
 REFRESH_INTERVAL_SECONDS = 30
+POLL_INTERVAL_SECONDS = 10
+FETCH_ON_ASK_SECONDS = 2
 ENV_FILE_VARIABLE = "RITVO_ENV_FILE"
 
 
@@ -62,15 +66,89 @@ class Runtime:
     service: httpx.Client | None
     service_key_id: str | None
     service_key: bytes | None
+    grant_keys: dict[str, Ed25519PublicKey]
+    grants: GrantStore
+    clock: Callable[[], float] = time.time
     _last_refresh: float = 0.0
     _etag: str | None = None
+    _last_fetch: float = -1e9
+    _poller: threading.Thread | None = None
+    _stop: threading.Event | None = None
+
+    @property
+    def audience(self) -> str:
+        """This enforcement point's ID, the audience of the grants it accepts."""
+        return self.config.enforcement[0].id
+
+    def fetch_decisions(self) -> int:
+        """Fetch resolved decisions for the asks this point raised. Returns how many were read."""
+        if self.service is None or self.service_key is None or self.service_key_id is None:
+            return 0
+        self._last_fetch = time.monotonic()
+        after = self.grants.cursor()
+        path = f"/v1/decisions?after={after}"
+        headers = sign("GET", path, b"", self.service_key_id, self.service_key, self.clock())
+        try:
+            response = self.service.get(path, headers=headers)
+            response.raise_for_status()
+            data = response.json()
+            items = data["decisions"]
+            next_after = int(data["next"])
+        except (httpx.HTTPError, ValueError, KeyError, TypeError):
+            log.warning("decisions could not be fetched from the decision service")
+            return 0
+        count = 0
+        for item in items:
+            try:
+                message = decode(json.dumps(item["message"]).encode("utf-8"))
+            except Exception:
+                log.warning("a decision could not be read")
+                continue
+            if not isinstance(message, DecisionResolved):
+                continue
+            if message.outcome == "approve" and message.grant is not None:
+                self.grants.hold(message.grant)
+            self.grants.close_wait(message.escalation_id)
+            count += 1
+        self.grants.set_cursor(next_after)
+        return count
+
+    def fetch_for(self, fingerprint: str) -> None:
+        """Fetch once before answering an ask this point waits on, at most every 2 seconds."""
+        if time.monotonic() - self._last_fetch < FETCH_ON_ASK_SECONDS:
+            return
+        try:
+            if self.grants.waiting(self.clock(), fingerprint):
+                self.fetch_decisions()
+        except GrantStoreError:
+            log.warning("the grant store cannot be read")
+
+    def start_polling(self) -> None:
+        """Fetch decisions every 10 seconds while an ask is open, until close()."""
+        if self.service is None or self._poller is not None:
+            return
+        stop = threading.Event()
+
+        def run() -> None:
+            while not stop.wait(POLL_INTERVAL_SECONDS):
+                try:
+                    if self.grants.waiting(self.clock()):
+                        self.fetch_decisions()
+                except Exception:
+                    log.warning("fetching decisions failed")
+
+        self._stop = stop
+        self._poller = threading.Thread(target=run, name="ritvo-decisions", daemon=True)
+        self._poller.start()
 
     def send(self, message: Message) -> None:
         """Send an event to the decision service. A failure is logged and never raised."""
         if self.service is None or self.service_key is None or self.service_key_id is None:
             return
         body = encode(message)
-        headers = sign("POST", "/v1/events", body, self.service_key_id, self.service_key)
+        headers = sign(
+            "POST", "/v1/events", body, self.service_key_id, self.service_key, self.clock()
+        )
         try:
             self.service.post("/v1/events", content=body, headers=headers).raise_for_status()
         except httpx.HTTPError:
@@ -99,7 +177,12 @@ class Runtime:
             return False
 
     def close(self) -> None:
+        if self._stop is not None:
+            self._stop.set()
+        if self._poller is not None:
+            self._poller.join(timeout=5)
         self.ledger.close()
+        self.grants.close()
         if self.service is not None:
             self.service.close()
 
@@ -140,6 +223,7 @@ def build_runtime(
     validator = TokenValidator(issuers, config.identity.jwks_leeway_seconds, clock)
     store = BundleStore(read_keys(base / config.bundle.keys), base / config.bundle.path, clock)
     ledger = Ledger(base / config.ledger.path)
+    grants = GrantStore(base / config.grants.path)
     owners = {agent.id: agent.owner for agent in config.agents}
     boundary = config.enforcement[0].boundary
     evaluator = Evaluator(
@@ -162,4 +246,17 @@ def build_runtime(
         key_id = config.decision_service.key_id
         service = httpx.Client(base_url=config.decision_service.url, timeout=5)
     logging.getLogger("ritvo").addFilter(RedactingFilter(REDACTOR))
-    return Runtime(config, secrets, validator, store, evaluator, ledger, service, key_id, key)
+    return Runtime(
+        config,
+        secrets,
+        validator,
+        store,
+        evaluator,
+        ledger,
+        service,
+        key_id,
+        key,
+        read_keys(base / config.grants.keys),
+        grants,
+        clock,
+    )
