@@ -156,6 +156,49 @@ def test_the_same_request_joins_the_ask(world: World) -> None:
     assert len(world.asks.pending_for("dana", T0 + 10)) == 1
 
 
+def test_an_ask_that_has_ended_is_asked_again_as_the_next_attempt(world: World) -> None:
+    eid = world.asks.open(message(event="e1"), T0)
+    assert world.asks.get(eid, T0)["attempt"] == 1  # type: ignore[index]
+    world.asks.sweep(T0 + 15 * 60)  # the ttl passes
+    assert world.asks.get(eid, T0 + 15 * 60)["state"] == "expired"  # type: ignore[index]
+    assert world.asks.open(message(event="e2"), T0 + 15 * 60) == eid
+    second = world.asks.get(eid, T0 + 15 * 60)
+    assert second is not None and (second["attempt"], second["state"]) == (2, "pending")
+    assert second["linked_to"] is None  # the earlier attempt has ended
+    # the ask of attempt 2 is answered by its own decision, and its entries are its own
+    world.asks.resolve(eid, "dana", "approve", "ok", T0 + 15 * 60 + 1)
+    assert world.entries()[-1].event_id == f"{eid}:2:approved"
+    ids = [i["message"]["event_id"] for i in world.asks.decisions_after("demo-mcp", 0)[0]]
+    assert ids == [f"dec-{eid}", f"dec-{eid}:2"]
+
+
+def test_a_used_ask_is_asked_again_as_the_next_attempt(world: World) -> None:
+    eid = world.asks.open(message(event="e1"), T0)
+    done = world.asks.resolve(eid, "dana", "approve", "ok", T0)
+    world.asks.grant_used(done["grant_id"], T0)
+    assert world.asks.open(message(event="e2"), T0 + 1) == eid
+    assert world.asks.get(eid, T0 + 1)["attempt"] == 2  # type: ignore[index]
+
+
+def test_a_rejected_request_joins_the_rejected_ask_for_the_ttl_then_asks_again(
+    world: World,
+) -> None:
+    eid = world.asks.open(message(event="e1"), T0)
+    world.asks.resolve(eid, "dana", "reject", None, T0 + 60)
+    assert world.asks.open(message(event="e2"), T0 + 60 + 15 * 60 - 1) == eid
+    assert world.asks.get(eid, T0)["attempt"] == 1  # type: ignore[index]
+    assert world.asks.get(eid, T0)["state"] == "rejected"  # type: ignore[index]
+    assert world.asks.open(message(event="e3"), T0 + 60 + 15 * 60) == eid
+    assert world.asks.get(eid, T0)["attempt"] == 2  # type: ignore[index]
+
+
+def test_an_approved_ask_whose_grant_is_unused_is_joined(world: World) -> None:
+    eid = world.asks.open(message(event="e1"), T0)
+    world.asks.resolve(eid, "dana", "approve", "ok", T0)
+    world.asks.open(message(event="e2"), T0 + 1)
+    assert world.asks.get(eid, T0 + 1)["attempt"] == 1  # type: ignore[index]
+
+
 def test_a_new_token_opens_a_new_ask_linked_to_the_first(world: World) -> None:
     first = world.asks.open(message(), T0)
     second = world.asks.open(message(who=principal(token_ref="sha256:" + "2" * 64)), T0 + 1)

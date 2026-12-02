@@ -36,13 +36,14 @@ PAGE = 100
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS asks (
-  escalation_id TEXT PRIMARY KEY, party TEXT NOT NULL, state TEXT NOT NULL,
-  requested_at REAL NOT NULL, doc TEXT NOT NULL
+  escalation_id TEXT NOT NULL, attempt INTEGER NOT NULL, party TEXT NOT NULL,
+  state TEXT NOT NULL, requested_at REAL NOT NULL, doc TEXT NOT NULL,
+  PRIMARY KEY (escalation_id, attempt)
 );
 CREATE INDEX IF NOT EXISTS asks_state ON asks (state);
 CREATE INDEX IF NOT EXISTS asks_party ON asks (party);
 CREATE TABLE IF NOT EXISTS decisions (
-  seq INTEGER PRIMARY KEY AUTOINCREMENT, escalation_id TEXT NOT NULL UNIQUE,
+  seq INTEGER PRIMARY KEY AUTOINCREMENT, ask_id TEXT NOT NULL UNIQUE,
   source TEXT NOT NULL, message TEXT NOT NULL
 );
 """
@@ -61,11 +62,18 @@ def _party(principal: dict[str, Any]) -> str:
     return canonical({"human": accountable_human(model), "actor": model.actor.id}).decode()
 
 
+def ask_id(ask: dict[str, Any]) -> str:
+    """The ID of an ask: its escalation ID, and `:<attempt>` above attempt 1 (section 5.2)."""
+    attempt = ask["attempt"]
+    return ask["escalation_id"] if attempt == 1 else f"{ask['escalation_id']}:{attempt}"
+
+
 def view(ask: dict[str, Any]) -> dict[str, Any]:
     """An ask as the API shows it. The rationale text is never shown."""
     step_expires = ask["step_started_at"] + ask["timeout_minutes"] * 60
     return {
         "escalation_id": ask["escalation_id"],
+        "attempt": ask["attempt"],
         "state": ask["state"],
         "tool": ask["tool"],
         "action": ask["action"],
@@ -108,21 +116,31 @@ class Asks:
     # storage
 
     def _load(self, eid: str) -> dict[str, Any] | None:
-        row = self._db.execute("SELECT doc FROM asks WHERE escalation_id = ?", (eid,)).fetchone()
+        """The latest attempt with this escalation ID."""
+        row = self._db.execute(
+            "SELECT doc FROM asks WHERE escalation_id = ? ORDER BY attempt DESC LIMIT 1", (eid,)
+        ).fetchone()
         return None if row is None else dict(json.loads(row[0]))
 
     def _save(self, ask: dict[str, Any], new: bool = False) -> None:
         doc = json.dumps(ask, sort_keys=True)
         if new:
             self._db.execute(
-                "INSERT INTO asks (escalation_id, party, state, requested_at, doc)"
-                " VALUES (?, ?, ?, ?, ?)",
-                (ask["escalation_id"], ask["party"], ask["state"], ask["requested_at"], doc),
+                "INSERT INTO asks (escalation_id, attempt, party, state, requested_at, doc)"
+                " VALUES (?, ?, ?, ?, ?, ?)",
+                (
+                    ask["escalation_id"],
+                    ask["attempt"],
+                    ask["party"],
+                    ask["state"],
+                    ask["requested_at"],
+                    doc,
+                ),
             )
         else:
             self._db.execute(
-                "UPDATE asks SET state = ?, doc = ? WHERE escalation_id = ?",
-                (ask["state"], doc, ask["escalation_id"]),
+                "UPDATE asks SET state = ?, doc = ? WHERE escalation_id = ? AND attempt = ?",
+                (ask["state"], doc, ask["escalation_id"], ask["attempt"]),
             )
 
     def _open_asks(self) -> list[dict[str, Any]]:
@@ -136,7 +154,7 @@ class Asks:
     def _write(self, ask: dict[str, Any], suffix: str, at: float, **fields: Any) -> None:
         self._ledger.append(
             LedgerEvent(
-                event_id=f"{ask['escalation_id']}:{suffix}",
+                event_id=f"{ask_id(ask)}:{suffix}",
                 timestamp=stamp(at),
                 principal=Principal.model_validate(ask["principal"]),
                 tool=ask["tool"],
@@ -150,7 +168,7 @@ class Asks:
     def _refused(self, ask: dict[str, Any], person: str, code: str, at: float) -> None:
         self._ledger.append(
             LedgerEvent(
-                event_id=f"{ask['escalation_id']}:refused:{int(at * 1000)}:{person}"[:128],
+                event_id=f"{ask_id(ask)}:refused:{int(at * 1000)}:{person}"[:128],
                 timestamp=stamp(at),
                 type="resolution",
                 principal=Principal.model_validate(ask["principal"]),
@@ -167,7 +185,7 @@ class Asks:
         message = DecisionResolved(
             contract_version="0.2",
             type="decision.resolved",
-            event_id=f"dec-{ask['escalation_id']}",
+            event_id=f"dec-{ask_id(ask)}",
             timestamp=stamp(at),
             source="governance-os",
             request_fingerprint=ask["fingerprint"],
@@ -178,8 +196,8 @@ class Asks:
             grant=ask["grant"] if outcome == "approve" else None,
         )
         self._db.execute(
-            "INSERT OR IGNORE INTO decisions (escalation_id, source, message) VALUES (?, ?, ?)",
-            (ask["escalation_id"], ask["source"], json.dumps(message.model_dump(mode="json"))),
+            "INSERT OR IGNORE INTO decisions (ask_id, source, message) VALUES (?, ?, ?)",
+            (ask_id(ask), ask["source"], json.dumps(message.model_dump(mode="json"))),
         )
 
     def _expire(self, ask: dict[str, Any], reason: str, at: float) -> None:
@@ -199,8 +217,12 @@ class Asks:
         eid = escalation_id(message.request_fingerprint, digest)
         with self._lock:
             self._sweep(now)
-            if self._load(eid) is not None:
-                return eid
+            latest = self._load(eid)
+            attempt = 1
+            if latest is not None:
+                if self._joins(latest, now):
+                    return eid
+                attempt = latest["attempt"] + 1
             config = self._config
             tier = tier_of(config, message.tool)
             ladder = ladder_for(config, message.tool, message.parameters)
@@ -220,6 +242,7 @@ class Asks:
             ).fetchone()
             ask: dict[str, Any] = {
                 "escalation_id": eid,
+                "attempt": attempt,
                 "party": party,
                 "state": "pending",
                 "fingerprint": message.request_fingerprint,
@@ -250,11 +273,21 @@ class Asks:
                 "grant_id": None,
                 "grant_expires_at": None,
                 "expired_reason": None,
+                "rejected_at": None,
             }
             self._save(ask, new=True)
             if not ladder or not usable(config, ladder):
                 self._expire(ask, "no_ladder", now)
             return eid
+
+    @staticmethod
+    def _joins(ask: dict[str, Any], now: float) -> bool:
+        """Whether a request with this escalation ID joins `ask` instead of opening a new one."""
+        if ask["state"] in ("pending", "approved"):
+            return True
+        return bool(
+            ask["state"] == "rejected" and now < ask["rejected_at"] + ask["ttl_minutes"] * 60
+        )
 
     def _advance(self, ask: dict[str, Any], now: float) -> None:
         """Apply the timeouts and expiries that have passed by `now` (rules 4 and 7)."""
@@ -372,6 +405,7 @@ class Asks:
                 self._decide(ask, "approve", now)
             else:
                 ask["state"] = "rejected"
+                ask["rejected_at"] = now
                 self._save(ask)
                 self._write(
                     ask,

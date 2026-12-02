@@ -115,6 +115,8 @@ def protect(server: Any, config_path: str | Path, secrets: Secrets | None = None
                 return await _run_with_grant(
                     runtime, ctx, call_next, result, found, tool, boundary, source
                 )
+        if result.action == "ask" and _was_rejected(runtime, result, tool, boundary, now):
+            return _error({"error": "denied", "reason": "rejected"})
         _report(runtime, result, tool, arguments, boundary, source, now)
         if result.action == "ask":
             _wait_on(runtime, result, tool, now)
@@ -275,13 +277,40 @@ async def _run_with_grant(
     return outcome
 
 
+def _was_rejected(runtime: Runtime, result: Result, tool: str, boundary: Any, now: float) -> bool:
+    """An ask rejected within the tool's TTL is refused, with no new ask (section 5.12)."""
+    try:
+        if not runtime.grants.rejected(escalation_of(result), now):
+            return False
+    except GrantStoreError:
+        log.warning("the grant store cannot be read")
+        return False
+    runtime.ledger.append(
+        LedgerEvent(
+            event_id=f"evt-{uuid.uuid4().hex}",
+            timestamp=stamp(now),
+            type="decision",
+            principal=result.principal,
+            boundary=boundary,
+            tool=tool,
+            action=ACTION,
+            parameter_fingerprint=result.fingerprint,
+            policy_version=result.policy_version,
+            mode=result.mode,
+            decision="deny",
+            outcome="rejected",
+        )
+    )
+    return True
+
+
 def _wait_on(runtime: Runtime, result: Result, tool: str, now: float) -> None:
     """Record an ask this point raised, so it fetches the decision (section 5.12)."""
     if runtime.service is None or result.principal is None or result.fingerprint is None:
         return
     ttl = _tool_ttl(runtime, tool) or DEFAULT_TTL_MINUTES
     try:
-        runtime.grants.wait_on(escalation_of(result), result.fingerprint, now + ttl * 60)
+        runtime.grants.wait_on(escalation_of(result), result.fingerprint, now + ttl * 60, ttl * 60)
     except GrantStoreError:
         log.warning("the grant store cannot be written")
 

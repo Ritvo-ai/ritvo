@@ -63,6 +63,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Runtime dependencies cedarpy, cryptography, FastAPI, httpx, Jinja2, keyring, PyJWT, Pydantic, PyYAML and rfc8785 (all MIT, BSD or Apache-2.0).
 - Continuous integration on Linux, macOS and Windows: lint, type check, tests, licence check, secret scan, wheel build and install test, CodeQL, and commit hygiene.
 - Release workflow: on a `v*` tag, test, build, check that the tag matches the package version, attest build provenance, and publish to PyPI by trusted publishing after approval.
+- Hold and release in the mock control plane (`docs/SPEC.md` section 6.4). In enforce mode a call that needs an approval is held under its escalation ID; a retry, or any number of parallel calls, joins the held call; on approval the mock runs exactly that call once, records it and sends `request.executed` with the grant ID, and the next retry collects the stored result. A held call expires on the mock's own clock with the reason in the ledger, a late approval is refused and recorded, a rejection refuses the request for the approval window, and held calls wait through an outage of the decision service. A service that does not take `ask.requested` gives a 503 and holds nothing. The mock reaches the service only through `ritvo/mock_control_plane/link.py`. Scenarios S01 to S08 and S10 run in CI (`tests/scenarios/test_hold_release.py`).
+- Asks have an attempt number. A request that comes back after its ask expired, was used or was rejected longer ago than the approval window is asked again under the same escalation ID, instead of joining the finished ask. `request.executed` with a `grant_id` marks the ask `used`.
+- The MCP middleware keeps a rejection and refuses the same request with `{"error": "denied", "reason": "rejected"}` for the approval window, with no new ask.
 
 ### Changed
 
