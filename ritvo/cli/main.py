@@ -20,6 +20,7 @@ from ritvo.cli.onboarding import (
 from ritvo.cli.pdf import PdfError, render_pdf
 from ritvo.config.load import ConfigError as ConfigLoadError
 from ritvo.config.load import load_config
+from ritvo.config.schema import Config
 from ritvo.connectors.registry.common import RegistryError
 from ritvo.diagnostic.doa.draft import build_draft, draft_path, write_draft
 from ritvo.diagnostic.doa.draft import read_draft as read_doa_draft
@@ -1038,6 +1039,119 @@ def apply(
     typer.echo(f"Applied policy version {done.version}, signed by {done.key_id}")
     typer.echo(f"Wrote {done.bundle_path} and {done.keys_path}")
     typer.echo("Note: there is no sign-off flow yet; this bundle was signed locally.")
+
+
+approver_app = typer.Typer(no_args_is_help=True, add_completion=False, help="Manage approver keys.")
+app.add_typer(approver_app, name="approver")
+
+
+def _config_for(path: Path) -> Config:
+    try:
+        return load_config(path)
+    except ConfigLoadError as exc:
+        _problems(tuple(exc.problems))
+        raise typer.Exit(1) from None
+    except OSError:
+        _fail(f"{path} cannot be read")
+
+
+@app.command()
+def serve(
+    config: Annotated[
+        Path, typer.Option("--config", dir_okay=False, help="The ritvo.yaml.")
+    ] = Path("ritvo.yaml"),
+) -> None:
+    """Run the decision service on service.host and service.port."""
+    from ritvo.enforcement.runtime import open_secrets
+    from ritvo.governance_os.service.run import ServiceBuildError
+    from ritvo.governance_os.service.run import serve as run_service
+
+    loaded = _config_for(config)
+    typer.echo(f"Decision service on http://{loaded.service.host}:{loaded.service.port}")
+    try:
+        run_service(config, open_secrets(loaded))
+    except ServiceBuildError as exc:
+        _fail(str(exc))
+
+
+@approver_app.command("key")
+def approver_key(
+    person: Annotated[str, typer.Argument(help="The approver's person ID.")],
+    config: Annotated[
+        Path, typer.Option("--config", dir_okay=False, help="The ritvo.yaml.")
+    ] = Path("ritvo.yaml"),
+) -> None:
+    """Make an approver's key and add its public key to service.approver_keys."""
+    from ritvo.cli.approvals import ApprovalError
+    from ritvo.cli.approvals import approver_key as make_key
+    from ritvo.enforcement.runtime import open_secrets
+
+    loaded = _config_for(config)
+    try:
+        done = make_key(loaded, config.parent, person, open_secrets(loaded))
+    except ApprovalError as exc:
+        _fail(str(exc))
+    typer.echo(f"{'Made' if done.made else 'Found'} the key of {done.person} in the secrets store")
+    typer.echo(f"Added it to {done.path}" if done.added else f"{done.path} already holds it")
+
+
+@app.command()
+def approve(
+    escalation_id: Annotated[
+        str | None, typer.Argument(help="The escalation ID of the ask.", show_default=False)
+    ] = None,
+    list_: Annotated[
+        bool, typer.Option("--list", help="List the open asks you may decide.")
+    ] = False,
+    reject: Annotated[bool, typer.Option("--reject", help="Reject instead of approve.")] = False,
+    rationale: Annotated[
+        str | None, typer.Option("--rationale", help="Why; required to approve a high ask.")
+    ] = None,
+    yes: Annotated[bool, typer.Option("--yes", help="Do not ask for confirmation.")] = False,
+    as_: Annotated[
+        str | None, typer.Option("--as", help="The approver; default: the only key here.")
+    ] = None,
+    service: Annotated[
+        str | None, typer.Option("--service", help="The decision service URL.")
+    ] = None,
+    config: Annotated[
+        Path, typer.Option("--config", dir_okay=False, help="The ritvo.yaml.")
+    ] = Path("ritvo.yaml"),
+) -> None:
+    """Show an ask and approve or reject it, signed with your approver key."""
+    from ritvo.cli.approvals import ApprovalError, Client, approver_of, describe
+    from ritvo.enforcement.runtime import open_secrets
+
+    if list_ == (escalation_id is not None):
+        _fail("give an escalation ID, or --list")
+    loaded = _config_for(config)
+    url = service or f"http://{loaded.service.host}:{loaded.service.port}"
+    try:
+        person, seed = approver_of(loaded, config.parent, open_secrets(loaded), as_)
+        client = Client(url, person, seed)
+        try:
+            if list_:
+                asks = client.pending()
+                for ask in asks:
+                    typer.echo("\n".join(describe(ask)))
+                typer.echo(f"{len(asks)} open ask(s) for {person}")
+                return
+            assert escalation_id is not None  # noqa: S101
+            typer.echo("\n".join(describe(client.ask(escalation_id))))
+            verb = "Reject" if reject else "Approve"
+            if not yes and not typer.confirm(f"{verb} as {person}?", default=False):
+                typer.echo("Nothing was decided.")
+                raise typer.Exit(1)
+            done = client.resolve(escalation_id, "reject" if reject else "approve", rationale)
+        finally:
+            client.close()
+    except ApprovalError as exc:
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(1) from None
+    if done["state"] == "approved":
+        typer.echo(f"Approved {escalation_id}; grant {done['grant_id']}")
+    else:
+        typer.echo(f"Rejected {escalation_id}")
 
 
 @app.command()

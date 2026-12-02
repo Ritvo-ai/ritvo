@@ -179,7 +179,7 @@ ritvo diagnose examples/intake --out diagnosis
 
 The first command writes `inventory.json` and `report.html`; open the report in a browser. The example owners file has one row that matches no agent, so the second command prints one warning. The third writes the four files of step 5 to `diagnosis/`.
 
-**Not built yet:** answers drafted from an inventory, `ritvo init`, `ritvo import`, comparing a report with a previous scan, PDF and redacted reports, and everything that enforces or approves (`ritvo demo`, `ritvo approve`). The phases are in [docs/PRD.md](docs/PRD.md) section 7.
+**Not built yet:** hold and release in the mock control plane, the approvals page with a passkey, notifications and cool-off (the rest of phase 2), and everything in phase 3: precedent, governed policy change and the authority diff. The phases are in [docs/PRD.md](docs/PRD.md) section 7.
 
 ## Getting help
 

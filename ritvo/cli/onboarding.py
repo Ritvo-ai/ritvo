@@ -24,12 +24,16 @@ from ritvo.adapter_contract.bundle import (
     trusted_keys,
     verify_bundle,
 )
+from ritvo.adapter_contract.grant import GRANT_KEY_PATH, grant_key_id, grant_public_jwk
 from ritvo.config.load import ConfigError, load_config, parse_config
+from ritvo.config.schema import Config
 from ritvo.enforcement.bundles.engine import Engine, EngineError
 from ritvo.enforcement.identity.jwks import JwksError, fetch_url
 from ritvo.enforcement.runtime import open_secrets
+from ritvo.governance_os.escalation.ladder import ladder_for, timeout_minutes, ttl_minutes
 from ritvo.governance_os.routing.compile import CompileError, compile_bundle
 from ritvo.governance_os.routing.publish import publish_bundle
+from ritvo.governance_os.service.approver_auth import read_approver_keys
 from ritvo.ledger.event import LedgerEvent
 from ritvo.ledger.store import Ledger
 from ritvo.secrets.access import Secrets
@@ -65,6 +69,18 @@ class InitResult:
     out: Path
     key_id: str
     key_made: bool
+
+
+def ensure_grant_key(secrets: Secrets) -> tuple[str, bool]:
+    """The grant signing key's ID, making the key if the store has none. True if made."""
+    try:
+        seed = secrets.get(GRANT_KEY_PATH)
+        made = False
+    except SecretNotFound:
+        seed = new_seed()
+        secrets.set(GRANT_KEY_PATH, seed)
+        made = True
+    return grant_key_id(private_key(seed).public_key()), made
 
 
 def init_config(
@@ -118,6 +134,7 @@ def init_config(
             secrets.set(SIGNING_KEY_PATH, seed)
             key_made = True
         key_id = key_id_of(private_key(seed).public_key())
+        ensure_grant_key(secrets)
     except (SecretError, BundleError) as exc:
         raise OnboardingError(
             [f"the signing key cannot be made or read: {type(exc).__name__}"]
@@ -136,6 +153,8 @@ class ApplyResult:
     key_id: str
     bundle_path: Path
     keys_path: Path
+    grant_key_id: str
+    grant_keys_path: Path
 
 
 def _read_jwks(path: Path) -> dict[str, Any]:
@@ -179,7 +198,17 @@ def apply_config(config_path: Path, secrets: Secrets | None = None) -> ApplyResu
     key_id = key_id_of(public)
     if all(key.get("kid") != key_id for key in jwks["keys"]):
         jwks["keys"].append(public_jwk(public))
+    try:
+        grant_id, _ = ensure_grant_key(secrets)
+        grant_public = private_key(secrets.get(GRANT_KEY_PATH)).public_key()
+    except (SecretError, BundleError):
+        raise OnboardingError(["the grant signing key cannot be made or read"]) from None
+    grant_keys_path = base / config.grants.keys
+    grant_jwks = _read_jwks(grant_keys_path)
+    if all(key.get("kid") != grant_id for key in grant_jwks["keys"]):
+        grant_jwks["keys"].append(grant_public_jwk(grant_public))
     _write_atomically(keys_path, json.dumps(jwks, indent=2).encode("utf-8") + b"\n")
+    _write_atomically(grant_keys_path, json.dumps(grant_jwks, indent=2).encode("utf-8") + b"\n")
     _write_atomically(bundle_path, encode_signed_bundle(signed))
     ledger = Ledger(base / config.ledger.path)
     ledger.append(
@@ -192,7 +221,7 @@ def apply_config(config_path: Path, secrets: Secrets | None = None) -> ApplyResu
         )
     )
     ledger.close()
-    return ApplyResult(version, key_id, bundle_path, keys_path)
+    return ApplyResult(version, key_id, bundle_path, keys_path, grant_id, grant_keys_path)
 
 
 # check
@@ -301,6 +330,8 @@ def check_config(
             add("ok", "engine", "loads the bundle and passes its self-test")
         except EngineError as exc:
             add("FAIL", "engine", str(exc))
+    _check_grants(config, secrets, base, add)
+    _check_ladders(config, base, add)
     ledger_path = base / config.ledger.path
     if ledger_path.is_file():
         ledger = Ledger(ledger_path)
@@ -333,3 +364,68 @@ def check_config(
             except httpx.HTTPError:
                 add("FAIL", "decision service", "does not answer")
     return checks
+
+
+def _check_grants(config: Config, secrets: Secrets, base: Path, add: Any) -> None:
+    """The grant signing key and the enforcement point's trusted grant keys (section 6.5)."""
+    try:
+        public = private_key(secrets.get(GRANT_KEY_PATH)).public_key()
+        key_id = grant_key_id(public)
+        add("ok", "grant key", key_id)
+    except (SecretError, BundleError):
+        key_id = None
+        add("warn", "grant key", "none here; fine on an enforcement-only host, else ritvo apply")
+    grant_keys = trusted_keys(_read_jwks(base / config.grants.keys))
+    if not grant_keys:
+        add("FAIL", "grant keys", f"{config.grants.keys} has no grant key; run ritvo apply")
+    elif key_id is not None and key_id not in grant_keys:
+        add("FAIL", "grant keys", f"{config.grants.keys} does not hold {key_id}; run ritvo apply")
+    else:
+        add("ok", "grant keys", f"{len(grant_keys)} trusted grant key(s)")
+
+
+def _check_ladders(config: Config, base: Path, add: Any) -> None:
+    """Ladders with holders, TTL against the ladder, people and approver keys (section 6.5)."""
+    holders = config.role_holders()
+    asked = {
+        tool.tier
+        for tool in config.tools
+        if tool.tier == "high"
+        or any(b.tool == tool.id and b.decision == "ask" for b in config.bindings)
+    }
+    ladders: list[tuple[str, list[str], str]] = []
+    for tier in sorted(t for t in asked if t is not None):
+        ladder = getattr(config.ladders, tier, None) if config.ladders else None
+        ladders.append((f"tier {tier}", list(ladder or []), tier))
+    for tool in config.tools:
+        if tool.approvals is not None:
+            for index, band in enumerate(tool.approvals.bands):
+                ladders.append((f"{tool.id} band {index + 1}", list(band.ladder), tool.id))
+    for name, ladder, _ in ladders:
+        empty = [role for role in ladder if not holders.get(role)]
+        if not ladder:
+            add("FAIL", "ladder", f"{name} has no ladder")
+        elif empty:
+            add("FAIL", "ladder", f"{name}: no one holds {', '.join(empty)}")
+        else:
+            add("ok", "ladder", f"{name}: {' > '.join(ladder)}")
+    timeout = timeout_minutes(config)
+    for tool in config.tools:
+        steps = len(ladder_for(config, tool.id, None))
+        ttl = ttl_minutes(config, tool.id)
+        if steps > 1 and ttl < timeout * (steps - 1):
+            add(
+                "warn",
+                "ladder time",
+                f"{tool.id}: approval_ttl_minutes {ttl} ends before its {steps}-step ladder,"
+                f" {timeout} minutes a step, reaches the last step",
+            )
+    issuers = {issuer.name for issuer in config.identity.issuers} if config.identity else set()
+    for person in config.people:
+        for subject in person.subjects:
+            if subject.issuer not in issuers:
+                add("FAIL", "people", f"{person.id}: {subject.issuer} is not a configured issuer")
+    role_people = {held for people in holders.values() for held in people}
+    for approver in read_approver_keys(base / config.service.approver_keys):
+        if approver not in role_people:
+            add("warn", "approver", f"{approver} has a key but holds no role")

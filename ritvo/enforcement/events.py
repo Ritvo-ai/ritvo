@@ -3,7 +3,7 @@
 from typing import Any
 
 from ritvo.adapter_contract.fingerprint import parameter_hash
-from ritvo.adapter_contract.messages import AskRequested, CallDenied
+from ritvo.adapter_contract.messages import AskRequested, CallDenied, GrantUsed, RequestExecuted
 from ritvo.adapter_contract.principal import Boundary
 from ritvo.enforcement.evaluate import Result
 
@@ -65,4 +65,41 @@ def call_denied(
         binding_id=result.binding_id,
         policy_version=result.policy_version,
         reason=result.reason[:500],
+    )
+
+
+def grant_used(
+    fingerprint: str, grant_id: str, outcome: str, source: str, event_id: str, timestamp: str
+) -> GrantUsed:
+    return GrantUsed(
+        contract_version="0.2",
+        type="grant.used",
+        event_id=event_id,
+        timestamp=timestamp,
+        source=source,
+        request_fingerprint=fingerprint,
+        grant_id=grant_id,
+        outcome=outcome,  # type: ignore[arg-type]
+    )
+
+
+def request_executed(
+    fingerprint: str,
+    grant_id: str | None,
+    outcome: str,
+    latency_ms: int | None,
+    source: str,
+    event_id: str,
+    timestamp: str,
+) -> RequestExecuted:
+    return RequestExecuted(
+        contract_version="0.2",
+        type="request.executed",
+        event_id=event_id,
+        timestamp=timestamp,
+        source=source,
+        request_fingerprint=fingerprint,
+        grant_id=grant_id,
+        outcome=outcome,  # type: ignore[arg-type]
+        latency_ms=latency_ms,
     )

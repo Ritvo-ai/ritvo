@@ -8,11 +8,14 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from fastapi import FastAPI, Request, Response
 from fastapi.responses import JSONResponse
 
-from ritvo.adapter_contract.messages import ContractError, decode
+from ritvo.adapter_contract.messages import AskRequested, ContractError, GrantUsed, decode
 from ritvo.adapter_contract.signing import SignatureError, verify
+from ritvo.governance_os.escalation.asks import Asks, ResolveError
+from ritvo.governance_os.service.approver_auth import verify_approver
 from ritvo.governance_os.service.events import OUTBOUND, to_ledger_event
 from ritvo.ledger.store import Ledger
 
@@ -25,27 +28,56 @@ def create_app(
     bundle_path: Path | None,
     jwks: dict[str, Any],
     clock: Callable[[], float] = time.time,
+    asks: Asks | None = None,
+    approver_keys: Mapping[str, Ed25519PublicKey] | None = None,
 ) -> FastAPI:
-    """The service. `keys` are the HMAC keys of the enforcement points, by `key_id`."""
+    """The service. `keys` are the HMAC keys of the enforcement points, by `key_id`.
+
+    Without `asks` the service has only the phase 1 endpoints.
+    """
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 
     def signed_path(request: Request) -> str:
         query = request.url.query
         return request.url.path + (f"?{query}" if query else "")
 
+    def refuse_signature(exc: Exception) -> JSONResponse:
+        # The reason is for the operator's log, not for the caller.
+        log.warning("request refused: %s", exc)
+        return JSONResponse({"error": "invalid_signature"}, status_code=401)
+
     async def authenticate(request: Request) -> tuple[bytes, JSONResponse | None]:
+        body, _, refused = await authenticated(request)
+        return body, refused
+
+    async def authenticated(request: Request) -> tuple[bytes, str, JSONResponse | None]:
         body = await request.body()
         try:
-            verify(request.method, signed_path(request), body, request.headers, keys, clock())
+            key_id = verify(
+                request.method, signed_path(request), body, request.headers, keys, clock()
+            )
         except SignatureError as exc:
-            # The reason is for the operator's log, not for the caller.
-            log.warning("request refused: %s", exc)
-            return body, JSONResponse({"error": "invalid_signature"}, status_code=401)
-        return body, None
+            return body, "", refuse_signature(exc)
+        return body, key_id, None
+
+    async def approver(request: Request) -> tuple[bytes, str, JSONResponse | None]:
+        body = await request.body()
+        try:
+            person = verify_approver(
+                request.method,
+                signed_path(request),
+                body,
+                request.headers,
+                approver_keys or {},
+                clock(),
+            )
+        except SignatureError as exc:
+            return body, "", refuse_signature(exc)
+        return body, person, None
 
     @app.post("/v1/events")
     async def events(request: Request) -> Response:
-        body, refused = await authenticate(request)
+        body, key_id, refused = await authenticated(request)
         if refused is not None:
             return refused
         try:
@@ -58,8 +90,16 @@ def create_app(
                 {"error": f"{message.type} is sent by the Governance OS, not to it"},
                 status_code=400,
             )
+        if message.source != key_id:
+            log.warning("message refused: its source is not the key that signed it")
+            return JSONResponse({"error": "invalid_message"}, status_code=400)
         duplicate = ledger.contains(message.event_id)
         written = ledger.append(to_ledger_event(message))
+        if asks is not None and not duplicate:
+            if isinstance(message, AskRequested):
+                asks.open(message, clock())
+            elif isinstance(message, GrantUsed) and message.outcome == "accepted":
+                asks.grant_used(message.grant_id, clock())
         return JSONResponse({"accepted": True, "duplicate": duplicate, "seq": written.seq})
 
     @app.get("/v1/bundles/latest")
@@ -78,5 +118,54 @@ def create_app(
     @app.get("/v1/keys")
     async def public_keys() -> Response:
         return Response(json.dumps(jwks), media_type="application/json")
+
+    if asks is None:
+        return app
+
+    @app.get("/v1/decisions")
+    async def decisions(request: Request, after: int = 0) -> Response:
+        _, key_id, refused = await authenticated(request)
+        if refused is not None:
+            return refused
+        asks.sweep(clock())
+        items, next_after = asks.decisions_after(key_id, max(after, 0))
+        return JSONResponse({"decisions": items, "next": next_after})
+
+    @app.get("/v1/asks")
+    async def list_asks(request: Request) -> Response:
+        _, person, refused = await approver(request)
+        if refused is not None:
+            return refused
+        return JSONResponse({"asks": asks.pending_for(person, clock())})
+
+    @app.get("/v1/asks/{escalation_id}")
+    async def read_ask(request: Request, escalation_id: str) -> Response:
+        _, _, refused = await approver(request)
+        if refused is not None:
+            return refused
+        found = asks.get(escalation_id, clock())
+        if found is None:
+            return JSONResponse({"error": "not_found"}, status_code=404)
+        return JSONResponse(found)
+
+    @app.post("/v1/asks/{escalation_id}/resolve")
+    async def resolve(request: Request, escalation_id: str) -> Response:
+        body, person, refused = await approver(request)
+        if refused is not None:
+            return refused
+        try:
+            data = json.loads(body.decode("utf-8"))
+            outcome, rationale = data["outcome"], data.get("rationale")
+            if outcome not in ("approve", "reject") or not (
+                rationale is None or isinstance(rationale, str)
+            ):
+                raise ValueError
+            done = asks.resolve(escalation_id, person, outcome, rationale, clock())
+        except ResolveError as exc:
+            status = 404 if exc.code == "not_found" else 409
+            return JSONResponse({"error": exc.code}, status_code=status)
+        except (ValueError, KeyError, TypeError, UnicodeDecodeError):
+            return JSONResponse({"error": "invalid_request"}, status_code=400)
+        return JSONResponse(done)
 
     return app

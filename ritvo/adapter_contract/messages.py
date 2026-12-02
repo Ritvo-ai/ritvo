@@ -110,6 +110,7 @@ class PolicyPublished(_Message):
 class DecisionResolved(_Message):
     type: Literal["decision.resolved"]
     request_fingerprint: Sha256Ref
+    escalation_id: StrictStr
     outcome: Literal["approve", "reject", "expire"]
     approver: StrictStr | None
     rationale_ref: StrictStr | None
