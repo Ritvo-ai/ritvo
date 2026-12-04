@@ -19,11 +19,12 @@ from ritvo.ledger.store import Ledger
 log = logging.getLogger("ritvo.service")
 HERE = Path(__file__).parent
 COOKIE = "ritvo_session"
-STATIC = {
+_TYPES = {
     "htmx.min.js": "application/javascript",
     "passkey.js": "application/javascript",
     "ritvo.css": "text/css",
 }
+STATIC = {name: ((HERE / "static" / name).read_bytes(), kind) for name, kind in _TYPES.items()}
 HEADERS = {
     "Content-Security-Policy": (
         "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; "
@@ -98,11 +99,11 @@ def add_ui(
 
     @app.get("/ui/static/{name}")
     async def static(name: str) -> Response:
-        kind = STATIC.get(name)
-        if kind is None:
+        asset = STATIC.get(name)
+        if asset is None:
             return Response(status_code=404)
         headers = {**HEADERS, "Cache-Control": "no-cache"}
-        return Response((HERE / "static" / name).read_bytes(), media_type=kind, headers=headers)
+        return Response(asset[0], media_type=asset[1], headers=headers)
 
     @app.get("/approvals")
     async def approvals(request: Request) -> Response:
