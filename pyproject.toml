@@ -36,6 +36,7 @@ dependencies = [
   "rfc8785>=0.1.4",
   "typer>=0.20",
   "uvicorn>=0.54",
+  "webauthn>=3.0",
 ]
 
 [project.optional-dependencies]

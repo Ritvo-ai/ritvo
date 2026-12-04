@@ -1,0 +1,9 @@
+{% extends "base.html" %}
+{% block main %}
+<p>Enter your person ID and the one-time code from <code>ritvo approver enrol</code>.</p>
+<form id="enrol">
+<label>Person ID <input name="person" required autocomplete="off"></label>
+<label>Code <input name="code" required autocomplete="off"></label>
+<button type="submit">Register a passkey</button>
+</form>
+{% endblock %}

@@ -1,0 +1,12 @@
+{% extends "base.html" %}
+{% block main %}
+{% if person %}
+<section id="asks" hx-get="/ui/asks" hx-trigger="load, every 15s" hx-swap="innerHTML">
+<p>Loading.</p>
+</section>
+{% else %}
+<p>Sign in with your passkey to see the asks waiting for you.</p>
+<button type="button" id="login">Sign in with a passkey</button>
+<p>No passkey yet? Run <code>ritvo approver enrol</code> for a code, then open <a href="/enrol">the enrolment page</a>.</p>
+{% endif %}
+{% endblock %}

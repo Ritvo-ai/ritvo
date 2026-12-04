@@ -247,6 +247,33 @@ def test_approve_lists_shows_and_approves(tmp_path: Path, monkeypatch: pytest.Mo
     service.close()
 
 
+def test_approver_enrol_prints_a_code_the_page_accepts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config_path, service, _ = _approval_setup(tmp_path, monkeypatch)
+    done = runner.invoke(app, ["approver", "enrol", "dana", "--config", str(config_path)])
+    assert done.exit_code == 0, done.output
+    code = done.output.split("Code for dana: ")[1].split()[0]
+    assert "http://localhost:8740/enrol" in done.output and "Valid until" in done.output
+    page = TestClient(service.app, base_url="http://localhost:8740")
+    options = page.post(
+        "/ui/enrol/options",
+        json={"person": "dana", "code": code},
+        headers={"Origin": "http://localhost:8740"},
+    )
+    assert options.status_code == 200
+    service.close()
+
+
+def test_approver_enrol_needs_the_approver_key_here(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config_path, service, _ = _approval_setup(tmp_path, monkeypatch)
+    refused = runner.invoke(app, ["approver", "enrol", "hugo", "--config", str(config_path)])
+    assert refused.exit_code == 1 and "ritvo approver key" in refused.output
+    service.close()
+
+
 def test_approve_needs_an_id_or_list(tmp_path: Path) -> None:
     make_stack(tmp_path, edit=edit)
     result = runner.invoke(app, ["approve", "--config", str(tmp_path / "ritvo.yaml")])

@@ -1095,6 +1095,37 @@ def approver_key(
     typer.echo(f"Added it to {done.path}" if done.added else f"{done.path} already holds it")
 
 
+@approver_app.command("enrol")
+def approver_enrol(
+    person: Annotated[str, typer.Argument(help="The approver's person ID.")],
+    service: Annotated[
+        str | None, typer.Option("--service", help="The decision service URL.")
+    ] = None,
+    config: Annotated[
+        Path, typer.Option("--config", dir_okay=False, help="The ritvo.yaml.")
+    ] = Path("ritvo.yaml"),
+) -> None:
+    """Get a one-time code to register a passkey on the approvals page."""
+    from ritvo.cli.approvals import ApprovalError, Client, approver_of
+    from ritvo.enforcement.runtime import open_secrets
+
+    loaded = _config_for(config)
+    url = service or f"http://{loaded.service.host}:{loaded.service.port}"
+    try:
+        _, seed = approver_of(loaded, config.parent, open_secrets(loaded), person)
+        client = Client(url, person, seed)
+        try:
+            issued = client.enrol_code()
+        finally:
+            client.close()
+    except ApprovalError as exc:
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(1) from None
+    typer.echo(f"Code for {person}: {issued['code']}")
+    typer.echo(f"Valid until {issued['expires_at']}, for one passkey.")
+    typer.echo(f"Open {loaded.service.page_origin}/enrol and enter your person ID and this code.")
+
+
 @app.command()
 def approve(
     escalation_id: Annotated[

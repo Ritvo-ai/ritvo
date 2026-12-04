@@ -1,0 +1,26 @@
+<article class="ask" data-escalation-id="{{ ask.escalation_id }}">
+<p><a href="/approvals" hx-get="/ui/asks" hx-target="#asks" hx-swap="innerHTML">Back to the list</a></p>
+<h2>{{ ask.tool }} <span class="tier tier-{{ ask.tier }}">{{ ask.tier }}</span></h2>
+<dl>
+<dt>Ask</dt><dd>{{ ask.escalation_id }} (attempt {{ ask.attempt }}), {{ ask.state }}</dd>
+<dt>Action</dt><dd>{{ ask.action }}</dd>
+<dt>Asked by</dt><dd>{{ who }}</dd>
+<dt>Step</dt><dd>{{ ask.step }} of {{ ask.ladder | length }}, role {{ role }}; ends {{ ask.step_expires_at }}</dd>
+<dt>Ask ends</dt><dd>{{ ask.expires_at }}</dd>
+{% if ask.linked_to %}<dt>Linked to</dt><dd>{{ ask.linked_to }}</dd>{% endif %}
+{% if ask.warnings %}<dt>Warnings</dt><dd>{{ ask.warnings | join(", ") }}</dd>{% endif %}
+<dt>Parameter hash</dt><dd>{{ ask.parameter_hash }}</dd>
+</dl>
+<h3>Parameters</h3>
+<pre>{{ parameters }}</pre>
+{% if ask.state == "pending" %}
+<form id="decision">
+<label>Rationale{% if ask.tier == "high" %} (required to approve){% endif %}
+<textarea name="rationale" maxlength="2000" rows="4"></textarea></label>
+<button type="button" data-decide="approve">Approve</button>
+<button type="button" data-decide="reject">Reject</button>
+</form>
+{% else %}
+<p>This ask is {{ ask.state }}.</p>
+{% endif %}
+</article>
