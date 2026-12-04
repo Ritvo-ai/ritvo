@@ -206,14 +206,22 @@ def test_held_grants_waiting_asks_and_the_cursor(seed: str, store: GrantStore) -
     assert store.held_for(FP) == [token]
     store.mark_used(peek(token).grant_id, NOW)
     assert store.held_for(FP) == []
-    store.wait_on("esc-1", FP, NOW + 60)
+    store.wait_on("esc-1", FP, NOW + 60, 60)
     assert store.waiting(NOW) and store.waiting(NOW, FP)
     assert not store.waiting(NOW + 61) and not store.waiting(NOW, "sha256:" + "0" * 64)
+    assert store.ttl_of("esc-1") == 60 and store.ttl_of("esc-2") is None
     store.close_wait("esc-1")
     assert not store.waiting(NOW)
     assert store.cursor() == 0
     store.set_cursor(7)
     assert store.cursor() == 7
+
+
+def test_a_rejected_escalation_id_is_refused_until_its_time(store: GrantStore) -> None:
+    assert not store.rejected("esc-1", NOW)
+    store.reject("esc-1", NOW + 60)
+    assert store.rejected("esc-1", NOW) and store.rejected("esc-1", NOW + 59)
+    assert not store.rejected("esc-1", NOW + 60) and not store.rejected("esc-1", NOW)
 
 
 def test_sign_grant_round_trips(seed: str, keys: dict[str, Any]) -> None:

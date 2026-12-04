@@ -12,7 +12,14 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from fastapi import FastAPI, Request, Response
 from fastapi.responses import JSONResponse
 
-from ritvo.adapter_contract.messages import AskRequested, ContractError, GrantUsed, decode
+from ritvo.adapter_contract.messages import (
+    AskRequested,
+    ContractError,
+    GrantUsed,
+    Message,
+    RequestExecuted,
+    decode,
+)
 from ritvo.adapter_contract.signing import SignatureError, verify
 from ritvo.governance_os.escalation.asks import Asks, ResolveError
 from ritvo.governance_os.service.approver_auth import verify_approver
@@ -20,6 +27,15 @@ from ritvo.governance_os.service.events import OUTBOUND, to_ledger_event
 from ritvo.ledger.store import Ledger
 
 log = logging.getLogger("ritvo.service")
+
+
+def _grant_released(message: Message) -> str | None:
+    """The ID of a grant this message says an enforcement point accepted (section 6.2)."""
+    if isinstance(message, GrantUsed) and message.outcome == "accepted":
+        return message.grant_id
+    if isinstance(message, RequestExecuted):
+        return message.grant_id
+    return None
 
 
 def create_app(
@@ -98,8 +114,8 @@ def create_app(
         if asks is not None and not duplicate:
             if isinstance(message, AskRequested):
                 asks.open(message, clock())
-            elif isinstance(message, GrantUsed) and message.outcome == "accepted":
-                asks.grant_used(message.grant_id, clock())
+            elif (used := _grant_released(message)) is not None:
+                asks.grant_used(used, clock())
         return JSONResponse({"accepted": True, "duplicate": duplicate, "seq": written.seq})
 
     @app.get("/v1/bundles/latest")

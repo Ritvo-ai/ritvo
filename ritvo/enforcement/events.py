@@ -3,7 +3,13 @@
 from typing import Any
 
 from ritvo.adapter_contract.fingerprint import parameter_hash
-from ritvo.adapter_contract.messages import AskRequested, CallDenied, GrantUsed, RequestExecuted
+from ritvo.adapter_contract.messages import (
+    AskRequested,
+    CallDenied,
+    GrantUsed,
+    RequestExecuted,
+    RequestExpired,
+)
 from ritvo.adapter_contract.principal import Boundary
 from ritvo.enforcement.evaluate import Result
 
@@ -102,4 +108,18 @@ def request_executed(
         grant_id=grant_id,
         outcome=outcome,  # type: ignore[arg-type]
         latency_ms=latency_ms,
+    )
+
+
+def request_expired(
+    fingerprint: str, reason: str, source: str, event_id: str, timestamp: str
+) -> RequestExpired:
+    return RequestExpired(
+        contract_version="0.2",
+        type="request.expired",
+        event_id=event_id,
+        timestamp=timestamp,
+        source=source,
+        request_fingerprint=fingerprint,
+        reason=reason,
     )

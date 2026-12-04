@@ -22,8 +22,10 @@ CREATE TABLE IF NOT EXISTS held (
 );
 CREATE INDEX IF NOT EXISTS held_fingerprint ON held (fingerprint);
 CREATE TABLE IF NOT EXISTS waiting (
-  escalation_id TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, expires_at REAL NOT NULL
+  escalation_id TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, expires_at REAL NOT NULL,
+  ttl_seconds REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS rejected (escalation_id TEXT PRIMARY KEY, until REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS cursor (id INTEGER PRIMARY KEY CHECK (id = 1), after INTEGER NOT NULL);
 """
 
@@ -140,12 +142,42 @@ class GrantStore:
 
     # waiting
 
-    def wait_on(self, escalation_id: str, fingerprint: str, expires_at: float) -> None:
+    def wait_on(
+        self, escalation_id: str, fingerprint: str, expires_at: float, ttl_seconds: float
+    ) -> None:
         self._run(
-            "INSERT INTO waiting (escalation_id, fingerprint, expires_at) VALUES (?, ?, ?)"
-            " ON CONFLICT (escalation_id) DO UPDATE SET expires_at = excluded.expires_at",
-            (escalation_id, fingerprint, expires_at),
+            "INSERT INTO waiting (escalation_id, fingerprint, expires_at, ttl_seconds)"
+            " VALUES (?, ?, ?, ?)"
+            " ON CONFLICT (escalation_id) DO UPDATE SET expires_at = excluded.expires_at,"
+            " ttl_seconds = excluded.ttl_seconds",
+            (escalation_id, fingerprint, expires_at, ttl_seconds),
         )
+
+    def ttl_of(self, escalation_id: str) -> float | None:
+        """The approval TTL, in seconds, of the ask this point waits on."""
+        rows = self._run(
+            "SELECT ttl_seconds FROM waiting WHERE escalation_id = ?", (escalation_id,)
+        )
+        return float(rows[0][0]) if rows else None  # type: ignore[arg-type]
+
+    # rejected
+
+    def reject(self, escalation_id: str, until: float) -> None:
+        """Refuse this escalation ID, with no new ask, until `until` (section 5.12)."""
+        self._run(
+            "INSERT INTO rejected (escalation_id, until) VALUES (?, ?)"
+            " ON CONFLICT (escalation_id) DO UPDATE SET until = excluded.until",
+            (escalation_id, until),
+        )
+
+    def rejected(self, escalation_id: str, now: float) -> bool:
+        rows = self._run("SELECT until FROM rejected WHERE escalation_id = ?", (escalation_id,))
+        if not rows:
+            return False
+        if now < float(rows[0][0]):  # type: ignore[arg-type]
+            return True
+        self._run("DELETE FROM rejected WHERE escalation_id = ?", (escalation_id,))
+        return False
 
     def close_wait(self, escalation_id: str) -> None:
         self._run("DELETE FROM waiting WHERE escalation_id = ?", (escalation_id,))

@@ -1,5 +1,6 @@
 """The evaluation core: one function every enforcement point uses (docs/SPEC.md section 5.11)."""
 
+import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -50,19 +51,21 @@ class Evaluator:
     _engine: Engine | None = field(default=None, init=False, repr=False)
     _engine_for: int | None = field(default=None, init=False, repr=False)
     _engine_failed: bool = field(default=False, init=False, repr=False)
+    _engine_lock: threading.Lock = field(default_factory=threading.Lock, init=False, repr=False)
 
     def _engine_now(self) -> Engine | None:
         """The engine for the bundle held, built once per version. None if it cannot be used."""
         bundle = self.store.bundle
         if bundle is None:
             return None
-        if self._engine_for != bundle.policy_version:
-            self._engine_for = bundle.policy_version
-            try:
-                self._engine, self._engine_failed = Engine(bundle), False
-            except EngineError:
-                self._engine, self._engine_failed = None, True
-        return self._engine
+        with self._engine_lock:
+            if self._engine_for != bundle.policy_version:
+                try:
+                    self._engine, self._engine_failed = Engine(bundle), False
+                except EngineError:
+                    self._engine, self._engine_failed = None, True
+                self._engine_for = bundle.policy_version
+            return self._engine
 
     def _finish(self, would: Verdict, base: dict[str, Any], flags: list[str]) -> Result:
         action: Literal["allow", "ask", "deny"] = "allow" if self.mode == "observe" else would

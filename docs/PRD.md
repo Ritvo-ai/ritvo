@@ -1,6 +1,6 @@
 # Ritvo — Product Requirements (PRD)
 
-Status: draft v0.19 · 30 November 2026 · Owner: SK · Licence: Apache-2.0
+Status: draft v0.20 · 2 December 2026 · Owner: SK · Licence: Apache-2.0
 
 ## 1. Summary
 
@@ -142,7 +142,7 @@ Status of phase 0:
 
 Status of phase 1: built, the foundations (adapter contract v0.2 messages and signing, ledger with `ritvo audit verify` and `export`, secrets interface and providers, `ritvo.yaml` loader). Also built: identity and the principal chain, the signed Cedar bundle and engine with its canary, the evaluation core, the decision service (events, bundle, keys) and the mock control plane. The MCP middleware on the official SDK, `ritvo init --draft`, `apply`, `check`, `ritvo demo` on `examples/mcp-demo` and the Observe answers drafted from the ledger are built, with the lockfile and the Cedar oracle in CI. The exit of phase 1 is met: `ritvo demo` runs, the tests are green, and two answers are drafted from observe-mode records. MCP introspection with `--connect` and per-server consent, `ritvo import` (a draft change request, never an edit to `ritvo.yaml`), the comparison with a previous scan, `--redact` and `--pdf` are built. Phase 1 is complete.
 
-Status of phase 2: part A of four is built. Asks are kept by the decision service with approval bands, ladders, timeouts, linking and expiry; separation of duties compares the agent's owner and the requester (through a `people` map) with the approver; an approval mints a signed, single-use grant bound to the request and its token; the MCP middleware fetches and holds grants, checks them and records each use before the call runs; approvers sign with their own key through `ritvo approve`, and `ritvo serve` runs the service. Scenarios S11 to S21 pass in CI. Not started: hold and release in the mock (part B), the approvals page with a passkey and notifications (part C), cool-off, `inventory.reported` and S09 (part D).
+Status of phase 2: parts A and B of four are built. Asks are kept by the decision service with approval bands, ladders, timeouts, linking and expiry; a request that comes back after its ask ended is asked again under the same ID, and one that was rejected is refused for the approval window; separation of duties compares the agent's owner and the requester (through a `people` map) with the approver; an approval mints a signed, single-use grant bound to the request and its token; the MCP middleware fetches and holds grants, checks them and records each use before the call runs; approvers sign with their own key through `ritvo approve`, and `ritvo serve` runs the service. The mock control plane holds a call that needs an approval, releases exactly that call once on approval, joins retries and parallel duplicates to the held call, expires it on its own clock and holds through an outage. Scenarios S01 to S08, S10 and S11 to S21 pass in CI. Not started: the approvals page with a passkey and notifications (part C), cool-off, `inventory.reported` and S09 (part D).
 
 Where a person is still asked, by phase:
 
@@ -204,3 +204,4 @@ Append-only. A change adds a row; earlier rows are not edited.
 | draft v0.17 | 24 November 2026 | Phase 1 status: the middleware, onboarding commands, demo and ledger-drafted answers built. |
 | draft v0.18 | 30 November 2026 | Phase 1 complete: MCP introspection, `mcp.no_auth`, `ritvo import`, the comparison, redaction and PDF built (section 7). |
 | draft v0.19 | 30 November 2026 | Phase 2 status added (section 7): part A built. |
+| draft v0.20 | 2 December 2026 | Phase 2 status: part B built, hold and release in the mock. |

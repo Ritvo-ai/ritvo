@@ -13,6 +13,7 @@ import httpx
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 from ritvo.adapter_contract.bundle import trusted_keys
+from ritvo.adapter_contract.grant import seconds_of
 from ritvo.adapter_contract.messages import DecisionResolved, Message, decode, encode
 from ritvo.adapter_contract.signing import sign
 from ritvo.config.load import load_config
@@ -23,6 +24,7 @@ from ritvo.enforcement.evaluate import Evaluator
 from ritvo.enforcement.grants import GrantStore, GrantStoreError
 from ritvo.enforcement.identity.jwks import JwksSource
 from ritvo.enforcement.identity.tokens import Issuer, TokenValidator
+from ritvo.enforcement.refusal import DEFAULT_TTL_MINUTES
 from ritvo.ledger.redact import REDACTOR, RedactingFilter
 from ritvo.ledger.store import Ledger
 from ritvo.secrets.access import Secrets
@@ -108,6 +110,9 @@ class Runtime:
                 continue
             if message.outcome == "approve" and message.grant is not None:
                 self.grants.hold(message.grant)
+            if message.outcome == "reject":
+                ttl = self.grants.ttl_of(message.escalation_id) or DEFAULT_TTL_MINUTES * 60
+                self.grants.reject(message.escalation_id, seconds_of(message.timestamp) + ttl)
             self.grants.close_wait(message.escalation_id)
             count += 1
         self.grants.set_cursor(next_after)

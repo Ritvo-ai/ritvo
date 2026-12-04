@@ -50,6 +50,25 @@ def test_an_approved_ask_releases_the_retry_once(h: Harness) -> None:
     assert entry.outcome == "accepted" and entry.approver == "dana"
 
 
+def test_a_rejected_request_is_refused_for_the_ttl_with_no_new_ask(h: Harness) -> None:
+    token = h.token()
+    eid = ask(h, token)
+    response = h.as_approver(
+        "dana", "POST", f"/v1/asks/{eid}/resolve", {"outcome": "reject", "rationale": None}
+    )
+    assert response.status_code == 200
+    h.advance(60)
+    result = h.call(token, "broker.order", ORDER)
+    assert body(result) == {"error": "denied", "reason": "rejected"} and h.ran == []
+    assert [e.outcome for e in h.ep_ledger() if e.outcome == "rejected"] == ["rejected"]
+    assert h.service.asks.get(eid, h.clock[0])["attempt"] == 1  # type: ignore[index]
+    h.advance(15 * 60)  # the ttl has passed since the rejection
+    again = h.call(token, "broker.order", ORDER)
+    assert body(again)["error"] == "authority_required"
+    h.wait_for_state(eid, "pending")
+    assert h.service.asks.get(eid, h.clock[0])["attempt"] == 2  # type: ignore[index]
+
+
 # S11
 
 
