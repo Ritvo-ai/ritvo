@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="htmx-config" content='{"allowEval": false, "includeIndicatorStyles": false}'>
+<title>Ritvo approvals</title>
+<link rel="stylesheet" href="/ui/static/ritvo.css">
+<script src="/ui/static/htmx.min.js" defer></script>
+<script src="/ui/static/passkey.js" defer></script>
+</head>
+<body>
+<header><h1>Ritvo approvals</h1>
+{% if person %}<p>Signed in as <strong>{{ person }}</strong>
+<button type="button" id="logout">Sign out</button></p>{% endif %}</header>
+<main>
+{% block main %}{% endblock %}
+<p id="message" role="status"></p>
+</main>
+</body>
+</html>

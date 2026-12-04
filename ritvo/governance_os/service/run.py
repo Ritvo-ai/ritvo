@@ -18,6 +18,8 @@ from ritvo.config.schema import Config
 from ritvo.governance_os.escalation.asks import Asks
 from ritvo.governance_os.service.app import create_app
 from ritvo.governance_os.service.approver_auth import read_approver_keys
+from ritvo.governance_os.service.notify import Notifier
+from ritvo.governance_os.service.passkeys import Passkeys
 from ritvo.ledger.redact import REDACTOR, RedactingFilter
 from ritvo.ledger.store import Ledger
 from ritvo.secrets.access import Secrets
@@ -37,6 +39,8 @@ class Service:
     app: FastAPI
     asks: Asks
     ledger: Ledger
+    passkeys: Passkeys
+    notifier: Notifier | None = None
     _stop: threading.Event | None = None
     _sweeper: threading.Thread | None = None
 
@@ -48,6 +52,8 @@ class Service:
             while not stop.wait(SWEEP_SECONDS):
                 try:
                     self.asks.sweep(clock())
+                    if self.notifier is not None:
+                        self.notifier.deliver()
                 except Exception:
                     log.warning("the sweep of asks failed")
 
@@ -60,6 +66,9 @@ class Service:
             self._stop.set()
         if self._sweeper is not None:
             self._sweeper.join(timeout=5)
+        if self.notifier is not None:
+            self.notifier.close()
+        self.passkeys.close()
         self.asks.close()
         self.ledger.close()
 
@@ -70,6 +79,18 @@ def _jwks(path: Path) -> dict[str, Any]:
     except (OSError, ValueError):
         return {"keys": []}
     return data if isinstance(data, dict) and isinstance(data.get("keys"), list) else {"keys": []}
+
+
+def _notify_settings(config: Config, secrets: Secrets) -> tuple[str | None, str | None]:
+    """The webhook URL and key, or none when `service.notify` is not set or does not resolve."""
+    notify = config.service.notify
+    if notify is None:
+        return None, None
+    try:
+        return secrets.resolve(notify.url), secrets.resolve(notify.key)
+    except SecretError:
+        log.warning("notifications are off: a reference in service.notify does not resolve")
+        return None, None
 
 
 def build_service(
@@ -95,7 +116,16 @@ def build_service(
     jwks = jwks_of(*bundle_keys.values())
     jwks["keys"].append(grant_public_jwk(grant_public))
     ledger = Ledger(base / config.service.ledger)
-    asks = Asks(base / config.service.asks, config, ledger, lambda: secrets.get(GRANT_KEY_PATH))
+    notifier_url, notifier_key = _notify_settings(config, secrets)
+    asks = Asks(
+        base / config.service.asks,
+        config,
+        ledger,
+        lambda: secrets.get(GRANT_KEY_PATH),
+        notify=notifier_url is not None,
+    )
+    origin = config.service.page_origin
+    passkeys = Passkeys(base / config.service.passkeys, config.service.rp_id, origin)
     app = create_app(
         ledger,
         keys,
@@ -104,9 +134,16 @@ def build_service(
         clock,
         asks=asks,
         approver_keys=read_approver_keys(base / config.service.approver_keys),
+        passkeys=passkeys,
+        origin=origin,
     )
     logging.getLogger("ritvo").addFilter(RedactingFilter(REDACTOR))
-    return Service(config, app, asks, ledger)
+    notifier = (
+        Notifier(asks, notifier_url, notifier_key, clock)
+        if notifier_url is not None and notifier_key is not None
+        else None
+    )
+    return Service(config, app, asks, ledger, passkeys, notifier)
 
 
 def serve(config_path: Path, secrets: Secrets) -> None:
