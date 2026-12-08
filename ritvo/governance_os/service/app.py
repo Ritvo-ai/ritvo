@@ -12,6 +12,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from fastapi import FastAPI, Request, Response
 from fastapi.responses import JSONResponse
 
+from ritvo.adapter_contract.grant import stamp
 from ritvo.adapter_contract.messages import (
     AskRequested,
     ContractError,
@@ -24,6 +25,8 @@ from ritvo.adapter_contract.signing import SignatureError, verify
 from ritvo.governance_os.escalation.asks import Asks, ResolveError
 from ritvo.governance_os.service.approver_auth import verify_approver
 from ritvo.governance_os.service.events import OUTBOUND, to_ledger_event
+from ritvo.governance_os.service.passkeys import Passkeys
+from ritvo.governance_os.service.ui import add_ui
 from ritvo.ledger.store import Ledger
 
 log = logging.getLogger("ritvo.service")
@@ -46,6 +49,8 @@ def create_app(
     clock: Callable[[], float] = time.time,
     asks: Asks | None = None,
     approver_keys: Mapping[str, Ed25519PublicKey] | None = None,
+    passkeys: Passkeys | None = None,
+    origin: str = "http://localhost:8740",
 ) -> FastAPI:
     """The service. `keys` are the HMAC keys of the enforcement points, by `key_id`.
 
@@ -138,6 +143,9 @@ def create_app(
     if asks is None:
         return app
 
+    if passkeys is not None:
+        add_ui(app, asks, passkeys, ledger, origin, clock)
+
     @app.get("/v1/decisions")
     async def decisions(request: Request, after: int = 0) -> Response:
         _, key_id, refused = await authenticated(request)
@@ -183,5 +191,17 @@ def create_app(
         except (ValueError, KeyError, TypeError, UnicodeDecodeError):
             return JSONResponse({"error": "invalid_request"}, status_code=400)
         return JSONResponse(done)
+
+    @app.post("/v1/approvers/{person}/enrol")
+    async def enrol(request: Request, person: str) -> Response:
+        _, signer, refused = await approver(request)
+        if refused is not None:
+            return refused
+        if signer != person:
+            return JSONResponse({"error": "not_you"}, status_code=403)
+        if passkeys is None:
+            return JSONResponse({"error": "not_found"}, status_code=404)
+        code, expires = passkeys.new_code(person, clock())
+        return JSONResponse({"code": code, "expires_at": stamp(expires)})
 
     return app

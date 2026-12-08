@@ -1,0 +1,11 @@
+{% if asks %}
+<ul class="asks">
+{% for ask in asks %}
+<li><a href="/ui/asks/{{ ask.escalation_id }}" hx-get="/ui/asks/{{ ask.escalation_id }}" hx-target="#asks" hx-swap="innerHTML">
+{{ ask.tool }}</a> <span class="tier tier-{{ ask.tier }}">{{ ask.tier }}</span>
+asked {{ ask.requested_at }}; step ends {{ ask.step_expires_at }}</li>
+{% endfor %}
+</ul>
+{% else %}
+<p>Nothing is waiting for you.</p>
+{% endif %}

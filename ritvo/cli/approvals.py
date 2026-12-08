@@ -137,6 +137,9 @@ class Client:
     def ask(self, escalation_id: str) -> dict[str, Any]:
         return dict(self._json(self._send("GET", f"/v1/asks/{escalation_id}")))
 
+    def enrol_code(self) -> dict[str, Any]:
+        return dict(self._json(self._send("POST", f"/v1/approvers/{self._person}/enrol")))
+
     def resolve(self, escalation_id: str, outcome: str, rationale: str | None) -> dict[str, Any]:
         body = json.dumps({"outcome": outcome, "rationale": rationale}).encode("utf-8")
         return dict(self._json(self._send("POST", f"/v1/asks/{escalation_id}/resolve", body)))

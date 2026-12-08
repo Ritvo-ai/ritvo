@@ -1,0 +1,9 @@
+:root { color-scheme: light dark; font-family: system-ui, sans-serif; }
+body { margin: 0 auto; max-width: 46rem; padding: 1rem; line-height: 1.5; }
+button { padding: 0.5rem 1rem; font: inherit; margin-right: 0.5rem; }
+input, textarea { display: block; width: 100%; font: inherit; margin: 0.25rem 0 1rem; box-sizing: border-box; }
+pre { overflow-x: auto; padding: 0.75rem; border: 1px solid currentColor; }
+dt { font-weight: 600; }
+dd { margin: 0 0 0.5rem; overflow-wrap: anywhere; }
+.tier { border: 1px solid currentColor; padding: 0 0.4rem; font-size: 0.85rem; }
+#message { min-height: 1.5rem; font-weight: 600; }

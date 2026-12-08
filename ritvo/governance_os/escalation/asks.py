@@ -33,6 +33,9 @@ from ritvo.ledger.store import Ledger
 
 MAX_RATIONALE = 2000
 PAGE = 100
+NOTIFY_RETRY_SECONDS = (30, 120, 600, 1800)
+NOTIFY_TRIES = 5
+NOTIFY_BATCH = 20
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS asks (
@@ -45,6 +48,12 @@ CREATE INDEX IF NOT EXISTS asks_party ON asks (party);
 CREATE TABLE IF NOT EXISTS decisions (
   seq INTEGER PRIMARY KEY AUTOINCREMENT, ask_id TEXT NOT NULL UNIQUE,
   source TEXT NOT NULL, message TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS outbox (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, event_id TEXT NOT NULL UNIQUE,
+  escalation_id TEXT NOT NULL, attempt INTEGER NOT NULL, step INTEGER NOT NULL,
+  body TEXT NOT NULL, tries INTEGER NOT NULL DEFAULT 0, next_at REAL NOT NULL,
+  state TEXT NOT NULL DEFAULT 'queued'
 );
 """
 
@@ -101,7 +110,9 @@ class Asks:
         config: Config,
         ledger: Ledger,
         grant_seed: Callable[[], str],
+        notify: bool = False,
     ) -> None:
+        self._notify = notify
         self._config = config
         self._ledger = ledger
         self._seed = grant_seed
@@ -148,6 +159,85 @@ class Asks:
             "SELECT doc FROM asks WHERE state IN ('pending', 'approved') ORDER BY requested_at"
         ).fetchall()
         return [dict(json.loads(row[0])) for row in rows]
+
+    # notifications (section 6.8)
+
+    def _queue(self, ask: dict[str, Any], at: float) -> None:
+        """Queue the notification for the step the ask is pending at."""
+        if not self._notify or ask["state"] != "pending":
+            return
+        role = ask["ladder"][ask["step"] - 1]
+        eid = f"ntf-{ask_id(ask)}:{ask['step']}"
+        body = {
+            "notification_version": 1,
+            "event_id": eid,
+            "type": "ask.pending",
+            "escalation_id": ask["escalation_id"],
+            "attempt": ask["attempt"],
+            "tier": ask["tier"],
+            "tool": ask["tool"],
+            "role": role,
+            "people": list(self._config.role_holders().get(role, [])),
+            "step": ask["step"],
+            "step_expires_at": stamp(ask["step_started_at"] + ask["timeout_minutes"] * 60),
+            "expires_at": stamp(ask["expires_at"]),
+            "link": self._config.service.page_origin + "/approvals",
+        }
+        self._db.execute(
+            "INSERT OR IGNORE INTO outbox"
+            " (event_id, escalation_id, attempt, step, body, next_at) VALUES (?, ?, ?, ?, ?, ?)",
+            (eid, ask["escalation_id"], ask["attempt"], ask["step"], canonical(body).decode(), at),
+        )
+
+    def due_notifications(self, now: float) -> list[dict[str, Any]]:
+        """Notifications to send now. One whose ask has moved on is dropped, not returned."""
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT id, escalation_id, attempt, step, body FROM outbox"
+                " WHERE state = 'queued' AND next_at <= ? ORDER BY id LIMIT ?",
+                (now, NOTIFY_BATCH),
+            ).fetchall()
+            due: list[dict[str, Any]] = []
+            for row_id, eid, attempt, step, body in rows:
+                ask = self._load(eid)
+                if (
+                    ask is None
+                    or ask["attempt"] != attempt
+                    or ask["state"] != "pending"
+                    or ask["step"] != step
+                ):
+                    self._db.execute("UPDATE outbox SET state = 'dropped' WHERE id = ?", (row_id,))
+                    continue
+                due.append({"id": row_id, "body": body})
+            return due
+
+    def notification_result(self, row_id: int, delivered: bool, now: float) -> None:
+        """Record a delivery: done, to be retried, or given up (a ledger entry for the ends)."""
+        with self._lock:
+            row = self._db.execute(
+                "SELECT event_id, tries FROM outbox WHERE id = ?", (row_id,)
+            ).fetchone()
+            if row is None:
+                return
+            event_id, tries = row[0], row[1] + 1
+            if delivered or tries >= NOTIFY_TRIES:
+                state = "delivered" if delivered else "failed"
+                self._db.execute(
+                    "UPDATE outbox SET state = ?, tries = ? WHERE id = ?", (state, tries, row_id)
+                )
+                self._ledger.append(
+                    LedgerEvent(
+                        event_id=event_id,
+                        timestamp=stamp(now),
+                        type="admin",
+                        outcome="notified" if delivered else "notification_failed",
+                    )
+                )
+                return
+            self._db.execute(
+                "UPDATE outbox SET tries = ?, next_at = ? WHERE id = ?",
+                (tries, now + NOTIFY_RETRY_SECONDS[tries - 1], row_id),
+            )
 
     # ledger and decisions
 
@@ -278,6 +368,8 @@ class Asks:
             self._save(ask, new=True)
             if not ladder or not usable(config, ladder):
                 self._expire(ask, "no_ladder", now)
+            else:
+                self._queue(ask, now)
             return eid
 
     @staticmethod
@@ -310,6 +402,7 @@ class Asks:
             ask["step"] += 1
             ask["step_started_at"] = step_ends
             self._save(ask)
+            self._queue(ask, step_ends)
             self._write(
                 ask,
                 f"step-{ask['step']}",
@@ -333,6 +426,13 @@ class Asks:
             self._sweep(now)
             ask = self._load(eid)
             return None if ask is None else view(ask)
+
+    def identity(self, eid: str, now: float) -> tuple[str, int, str] | None:
+        """The escalation ID, attempt and fingerprint of the latest ask with this ID."""
+        with self._lock:
+            self._sweep(now)
+            ask = self._load(eid)
+            return None if ask is None else (eid, ask["attempt"], ask["fingerprint"])
 
     def pending_for(self, person: str, now: float) -> list[dict[str, Any]]:
         with self._lock:

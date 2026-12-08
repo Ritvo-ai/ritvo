@@ -1,6 +1,7 @@
 """The shape of ritvo.yaml (docs/SPEC.md section 4.1). Whole-file rules are in load."""
 
 import ipaddress
+import re
 from typing import Annotated, Literal
 
 from pydantic import (
@@ -11,6 +12,7 @@ from pydantic import (
     StrictInt,
     StrictStr,
     field_validator,
+    model_validator,
 )
 
 ID_PATTERN = r"^[a-z0-9][a-z0-9._-]{0,63}$"
@@ -183,12 +185,38 @@ def is_local_or_private(host: str) -> bool:
     return address.is_loopback or any(address in net for net in _PRIVATE)
 
 
+class Notify(_Model):
+    url: Annotated[StrictStr, Field(pattern=r"^secret://\S+$")]
+    key: Annotated[StrictStr, Field(pattern=r"^secret://\S+$")]
+
+
 class ServiceConfig(_Model):
     host: StrictStr = "127.0.0.1"
     port: Annotated[StrictInt, Field(ge=1, le=65535)] = 8740
     asks: StrictStr = "ritvo-asks.db"
     ledger: StrictStr = "ritvo-service-ledger.db"
     approver_keys: StrictStr = "ritvo-approver-keys.json"
+    passkeys: StrictStr = "ritvo-passkeys.db"
+    rp_id: StrictStr = "localhost"
+    origin: StrictStr | None = None
+    notify: Notify | None = None
+
+    @property
+    def page_origin(self) -> str:
+        """Where the approvals page is reached: `origin`, or localhost at the port."""
+        return self.origin or f"http://localhost:{self.port}"
+
+    @model_validator(mode="after")
+    def _origin(self) -> "ServiceConfig":
+        match = re.fullmatch(r"(https?)://([A-Za-z0-9.-]+)(?::[0-9]{1,5})?", self.page_origin)
+        if match is None:
+            raise ValueError("origin must be https://<host>[:<port>] or http://localhost[:<port>]")
+        scheme, host = match.groups()
+        if scheme == "http" and host != "localhost":
+            raise ValueError("an http origin must be localhost; use https")
+        if self.rp_id != host and not host.endswith("." + self.rp_id):
+            raise ValueError("rp_id must be the host of origin or a parent domain of it")
+        return self
 
     @field_validator("host")
     @classmethod
