@@ -17,6 +17,7 @@ from ritvo.adapter_contract.messages import (
     AskRequested,
     ContractError,
     GrantUsed,
+    InventoryReported,
     Message,
     RequestExecuted,
     decode,
@@ -25,6 +26,7 @@ from ritvo.adapter_contract.signing import SignatureError, verify
 from ritvo.governance_os.escalation.asks import Asks, ResolveError
 from ritvo.governance_os.service.approver_auth import verify_approver
 from ritvo.governance_os.service.events import OUTBOUND, to_ledger_event
+from ritvo.governance_os.service.inventories import ReportError, keep_report, read_report
 from ritvo.governance_os.service.passkeys import Passkeys
 from ritvo.governance_os.service.ui import add_ui
 from ritvo.ledger.store import Ledger
@@ -51,6 +53,7 @@ def create_app(
     approver_keys: Mapping[str, Ed25519PublicKey] | None = None,
     passkeys: Passkeys | None = None,
     origin: str = "http://localhost:8740",
+    inventories: Mapping[str, Path] | None = None,
 ) -> FastAPI:
     """The service. `keys` are the HMAC keys of the enforcement points, by `key_id`.
 
@@ -114,8 +117,18 @@ def create_app(
         if message.source != key_id:
             log.warning("message refused: its source is not the key that signed it")
             return JSONResponse({"error": "invalid_message"}, status_code=400)
+        report = None
+        if isinstance(message, InventoryReported):
+            try:
+                report = read_report(message.inventory, key_id)
+            except ReportError as exc:
+                log.warning("message refused: %s", exc)
+                return JSONResponse({"error": "invalid_message"}, status_code=400)
         duplicate = ledger.contains(message.event_id)
         written = ledger.append(to_ledger_event(message))
+        kept_at = (inventories or {}).get(key_id)
+        if report is not None and kept_at is not None and not duplicate:
+            keep_report(report, kept_at)
         if asks is not None and not duplicate:
             if isinstance(message, AskRequested):
                 asks.open(message, clock())

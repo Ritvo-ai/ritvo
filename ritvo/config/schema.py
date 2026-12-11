@@ -197,6 +197,7 @@ class ServiceConfig(_Model):
     ledger: StrictStr = "ritvo-service-ledger.db"
     approver_keys: StrictStr = "ritvo-approver-keys.json"
     passkeys: StrictStr = "ritvo-passkeys.db"
+    inventories: StrictStr = "ritvo-inventories"
     rp_id: StrictStr = "localhost"
     origin: StrictStr | None = None
     notify: Notify | None = None

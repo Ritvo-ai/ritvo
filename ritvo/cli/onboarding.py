@@ -30,6 +30,7 @@ from ritvo.config.schema import Config
 from ritvo.enforcement.bundles.engine import Engine, EngineError
 from ritvo.enforcement.identity.jwks import JwksError, fetch_url
 from ritvo.enforcement.runtime import open_secrets
+from ritvo.governance_os.authority_diff.diff import NOT_CHECKED, authority_diff
 from ritvo.governance_os.escalation.ladder import ladder_for, timeout_minutes, ttl_minutes
 from ritvo.governance_os.routing.compile import CompileError, compile_bundle
 from ritvo.governance_os.routing.publish import publish_bundle
@@ -325,6 +326,7 @@ def check_config(
                 )
         except CompileError as exc:
             add("FAIL", "policy", "; ".join(exc.problems))
+        _check_authority(held, config, add)
         try:
             Engine(held.bundle)
             add("ok", "engine", "loads the bundle and passes its self-test")
@@ -364,6 +366,22 @@ def check_config(
             except httpx.HTTPError:
                 add("FAIL", "decision service", "does not answer")
     return checks
+
+
+def _check_authority(held: SignedBundle, config: Config, add: Any) -> None:
+    """What this config allows that the applied bundle does not (sections 5.5 and 6.5)."""
+    diff = authority_diff(held.bundle, config)
+    if not diff.widenings:
+        add("ok", "authority diff", "nothing wider than the applied bundle")
+        return
+    for item in diff.widenings:
+        who = f"{item.agent} on {item.tool}" if item.agent else item.tool
+        add("warn", "authority diff", f"{item.flag}: {who} ({item.detail})")
+    teams = ", ".join(diff.owner_teams) or "none named"
+    add("warn", "authority diff", f"sign-off tier {diff.tier}; owner teams: {teams}")
+    if diff.unowned:
+        add("warn", "authority diff", f"no owner_team for: {', '.join(diff.unowned)}")
+    add("warn", "authority diff", f"not checked: {', '.join(NOT_CHECKED)}")
 
 
 def _check_grants(config: Config, secrets: Secrets, base: Path, add: Any) -> None:

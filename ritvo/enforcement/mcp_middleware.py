@@ -5,22 +5,30 @@ undoing it. It needs the `mcp` extra: `pip install ritvo[mcp]`.
 """
 
 import asyncio
+import inspect
 import json
 import logging
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
 import anyio
 from mcp.server.auth.middleware.auth_context import get_access_token
 from mcp.server.auth.provider import AccessToken, TokenVerifier
-from mcp.types import CallToolResult, TextContent
+from mcp.types import CallToolResult, ListToolsResult, TextContent
 
 from ritvo.adapter_contract.fingerprint import parameter_hash, principal_digest
 from ritvo.adapter_contract.grant import Grant, GrantError, peek
 from ritvo.enforcement.evaluate import Result, ledger_event
-from ritvo.enforcement.events import ask_requested, call_denied, grant_used, request_executed
+from ritvo.enforcement.events import (
+    ask_requested,
+    call_denied,
+    grant_used,
+    inventory_reported,
+    request_executed,
+)
 from ritvo.enforcement.grants import GrantStoreError, Request, check, only_digest_differs
 from ritvo.enforcement.identity.tokens import TokenError
 from ritvo.enforcement.refusal import (
@@ -31,6 +39,7 @@ from ritvo.enforcement.refusal import (
     stamp,
 )
 from ritvo.enforcement.runtime import Runtime, build_runtime
+from ritvo.enforcement.self_report import SelfReport
 from ritvo.ledger.event import LedgerEvent
 from ritvo.secrets.access import Secrets
 
@@ -82,8 +91,13 @@ def protect(server: Any, config_path: str | Path, secrets: Secrets | None = None
     runtime = build_runtime(Path(config_path), secrets)
     boundary = runtime.evaluator.boundary
     source = runtime.config.enforcement[0].id
+    report = SelfReport(source)
 
     async def ritvo_middleware(ctx: Any, call_next: Any) -> Any:
+        if ctx.method == "tools/list":
+            answer = await call_next(ctx)
+            _report_tools(runtime, report, answer, source)
+            return answer
         if ctx.method != "tools/call":
             return await call_next(ctx)
         params = ctx.params or {}
@@ -123,6 +137,7 @@ def protect(server: Any, config_path: str | Path, secrets: Secrets | None = None
         return _error(refusal_body(result, _tool_ttl(runtime, tool), now))
 
     server.middleware.append(ritvo_middleware)
+    _report_at_start(runtime, server, source)
     runtime.start_polling()
     return Protection(server, runtime, ritvo_middleware)
 
@@ -153,6 +168,42 @@ def _grant_entry(
             outcome=outcome,
         )
     )
+
+
+def _report_tools(runtime: Runtime, report: SelfReport, answer: Any, source: str) -> None:
+    """Send what the server offers when it changes. It never changes or delays the answer."""
+    if runtime.service is None:
+        return
+    timestamp = stamp(runtime.clock())
+    try:
+        inventory = report.seen(answer, timestamp)
+        if inventory is None:
+            return
+        message = inventory_reported(inventory, source, f"evt-{uuid.uuid4().hex}", timestamp)
+    except Exception:
+        log.warning("the server's tools could not be reported")
+        return
+    _send_later(runtime, message)
+
+
+def _report_at_start(runtime: Runtime, server: Any, source: str) -> None:
+    """Report the tools registered so far. A low-level Server cannot list them without a client."""
+    listing = getattr(server, "list_tools", None)
+    if runtime.service is None or not inspect.iscoroutinefunction(listing):
+        return
+    timestamp = stamp(runtime.clock())
+    try:
+        # In a thread of its own, because `protect` may be called inside a running event loop.
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            tools = pool.submit(anyio.run, listing).result()
+        # A report of its own, so the first `tools/list` sends again if this one is lost.
+        inventory = SelfReport(source).seen(ListToolsResult(tools=tools), timestamp)
+        if inventory is not None:
+            runtime.send(
+                inventory_reported(inventory, source, f"evt-{uuid.uuid4().hex}", timestamp)
+            )
+    except Exception:
+        log.warning("the server's tools could not be reported")
 
 
 def _send_later(runtime: Runtime, message: Any) -> None:

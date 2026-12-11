@@ -432,3 +432,59 @@ def test_the_service_ledger_verifies_and_holds_no_rationale(world: World) -> Non
     world.asks.resolve(eid, "dana", "approve", "the secret reason", T0)
     assert world.ledger.verify().ok
     assert "the secret reason" not in "".join(world.ledger.export())
+
+
+# Cool-off
+
+
+def _author_is_dana(data: dict[str, Any]) -> None:
+    data["roles"]["policy_author"] = "dana"
+
+
+def _refusal_code(world: World, eid: str, person: str, at: float) -> str:
+    with pytest.raises(ResolveError) as caught:
+        world.asks.resolve(eid, person, "approve", "checked", at)
+    return caught.value.code
+
+
+def test_a_policy_author_waits_after_the_rules_change(tmp_path: Path) -> None:
+    world = World(tmp_path, _author_is_dana)
+    world.asks.rules_since(T0 - 59 * 60)
+    eid = world.asks.open(message(), T0)
+    assert _refusal_code(world, eid, "dana", T0) == "cool_off"
+    assert [e.outcome for e in world.entries() if e.approver == "dana"] == ["refused:cool_off"]
+    assert world.asks.resolve(eid, "dana", "approve", "checked", T0 + 60)["state"] == "approved"
+
+
+def test_a_policy_author_may_reject_while_cooling_off(tmp_path: Path) -> None:
+    world = World(tmp_path, _author_is_dana)
+    eid = world.asks.open(message(), T0)
+    assert world.asks.resolve(eid, "dana", "reject", None, T0)["state"] == "rejected"
+
+
+def test_cool_off_does_not_hold_anyone_else_or_the_low_tier(tmp_path: Path) -> None:
+    world = World(tmp_path, _author_is_dana)
+    eid = world.asks.open(message(), T0)
+    assert world.asks.resolve(eid, "carla", "approve", "checked", T0)["state"] == "approved"
+
+    def author_runs_ops(data: dict[str, Any]) -> None:
+        data["roles"]["policy_author"] = "olga"
+        data["roles"]["ops_lead"] = ["olga"]
+
+    (tmp_path / "low").mkdir()
+    low = World(tmp_path / "low", author_runs_ops)
+    eid = low.asks.open(message(tool="ops.restart", parameters={}), T0)
+    assert low.asks.resolve(eid, "olga", "approve", None, T0)["state"] == "approved"
+
+
+def test_the_clock_restarts_only_when_the_rules_change(tmp_path: Path) -> None:
+    world = World(tmp_path, _author_is_dana)
+    assert world.asks.rules_since(T0) == T0
+    assert world.asks.rules_since(T0 + 500) == T0
+    again = Asks(tmp_path / "asks.db", world.config, world.ledger, lambda: world.seed)
+    assert again.rules_since(T0 + 900) == T0
+    changed = world.config.model_copy(update={"bindings": []})
+    after = Asks(tmp_path / "asks.db", changed, world.ledger, lambda: world.seed)
+    assert after.rules_since(T0 + 1000) == T0 + 1000
+    again.close()
+    after.close()

@@ -124,6 +124,7 @@ def build_service(
         lambda: secrets.get(GRANT_KEY_PATH),
         notify=notifier_url is not None,
     )
+    asks.rules_since(clock())
     origin = config.service.page_origin
     passkeys = Passkeys(base / config.service.passkeys, config.service.rp_id, origin)
     app = create_app(
@@ -136,6 +137,10 @@ def build_service(
         approver_keys=read_approver_keys(base / config.service.approver_keys),
         passkeys=passkeys,
         origin=origin,
+        inventories={
+            entry.id: base / config.service.inventories / f"{entry.id}.json"
+            for entry in config.enforcement
+        },
     )
     logging.getLogger("ritvo").addFilter(RedactingFilter(REDACTOR))
     notifier = (

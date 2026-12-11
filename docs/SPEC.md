@@ -1,6 +1,6 @@
 # Ritvo — Technical Specification
 
-Version 0.35-draft · 4 December 2026 · Licence: Apache-2.0
+Version 0.36-draft · 9 December 2026 · Licence: Apache-2.0
 
 The words MUST, SHOULD and MAY are used as in RFC 2119. Items marked (verify) are unconfirmed and must be checked before they are relied on. Where this spec and any other project document differ, this spec wins; raise the difference rather than guess. Changes to this spec are recorded in Appendix A, which is append-only.
 
@@ -116,6 +116,7 @@ service:                       # optional; the decision service (6.2)
   port: 8740
   asks: ritvo-asks.db
   ledger: ritvo-service-ledger.db
+  inventories: ritvo-inventories
   approver_keys: ritvo-approver-keys.json
   passkeys: ritvo-passkeys.db   # the passkeys of approvers (6.7)
   rp_id: localhost              # the passkey relying party ID (6.7)
@@ -147,7 +148,7 @@ Loading. `ritvo.yaml` is read as YAML into the shape above and validated before 
 - `identity.jwks_leeway_seconds` is optional, 60 by default; the clock leeway when a token's expiry and not-before are checked (section 5.10).
 - `people` is optional: a list of persons, each an `id` (a person ID, as used in `roles` and `agents[].owner`) and `subjects`, a list of `{issuer, id}` where `issuer` is the `name` of a configured issuer and `id` a subject claim. A subject is listed under at most one person. Section 5.4 uses it.
 - `grants` is optional. `grants.path` is where an enforcement point keeps the grants it holds, the grants it has used and the asks it waits on, `ritvo-grants.db` by default. `grants.keys` is the JWK set of the keys it trusts to sign grants, `ritvo-grant-keys.json` by default. It is a different file from `bundle.keys`: a bundle key never verifies a grant, and a grant key never verifies a bundle.
-- `service` is optional: the decision service (section 6.2). `host` is `127.0.0.1` by default and MUST be a loopback or private (RFC 1918 or RFC 4193) address; `port` is 8740 by default. `asks` is its ask store, `ritvo-asks.db` by default. `ledger` is its own ledger, `ritvo-service-ledger.db` by default, kept apart from an enforcement point's `ledger.path`. `approver_keys` is the JWK set of the approvers' public keys, `ritvo-approver-keys.json` by default.
+- `service` is optional: the decision service (section 6.2). `host` is `127.0.0.1` by default and MUST be a loopback or private (RFC 1918 or RFC 4193) address; `port` is 8740 by default. `asks` is its ask store, `ritvo-asks.db` by default. `ledger` is its own ledger, `ritvo-service-ledger.db` by default, kept apart from an enforcement point's `ledger.path`. `approver_keys` is the JWK set of the approvers' public keys, `ritvo-approver-keys.json` by default. `inventories` is the folder where it keeps what enforcement points report, `ritvo-inventories` by default.
 
 ### 4.2 Principal
 
@@ -441,7 +442,7 @@ The decision service keeps asks in its ask store (`service.asks`), a SQLite file
 3. Ladder. The ladder is the band's ladder when the tool has `approvals` (section 4.1), chosen by the value of the named parameter in the ask's parameters (the last band when the parameters are null, or the parameter is missing or not a number), otherwise `ladders.<tier>`. The ask enters `pending` at step 1 at once. An ask whose ladder is missing or empty, or none of whose roles has a holder, is `expired` at once with the reason `no_ladder`.
 4. Timeouts. Each step lasts `ladders.timeout_minutes`, 30 if it is not set. When a step's time has passed and the ask is still `pending`, it moves to the next step; when the last step's time has passed, the ask is `expired` with the reason `ladder_exhausted`. When `expires_at` passes first, the ask is `expired` with the reason `ttl`. The service applies timeouts and expiries every 15 seconds, and before it reads or changes an ask.
 5. Linking. When a new ask is opened while an earlier ask from the same accountable human (section 4.4) and actor is open (`pending`, or `approved` with its grant neither used nor expired), the new ask's `linked_to` is the escalation ID of the most recent such ask. Linking is recorded, never merged: the earlier ask keeps its state and its grant cannot release the new request. An enforcement point sends `linked_to` as null; the service works it out.
-6. Resolving. An approver approves or rejects a `pending` ask (section 6.2). The service checks, in order: the ask exists (`not_found`); it is `pending` (`not_open`, or `expired` for an ask that has expired, which is a late approval); the approver may decide it (section 5.4: `not_eligible`, `owner_of_agent` or `requester`); and, to approve a `high` ask, a rationale is given (`rationale_required`). A refusal changes nothing in the ask, is answered with its code and is written to the service's ledger.
+6. Resolving. An approver approves or rejects a `pending` ask (section 6.2). The service checks, in order: the ask exists (`not_found`); it is `pending` (`not_open`, or `expired` for an ask that has expired, which is a late approval); the approver may decide it (section 5.4: `not_eligible`, `owner_of_agent` or `requester`); to approve above the low tier, a policy author is not cooling off (section 5.4: `cool_off`); and, to approve a `high` ask, a rationale is given (`rationale_required`). A refusal changes nothing in the ask, is answered with its code and is written to the service's ledger.
 7. Approval. The ask becomes `approved`, the service mints a grant (section 4.5), and keeps the grant and the rationale with the ask. A rationale is 1 to 2000 characters of text; its reference is `sha256:` and the hex SHA-256 of its UTF-8 bytes. For `high` it is required; for other tiers it is optional. An approved ask becomes `used` when the service receives `grant.used` with the outcome `accepted` for its grant, and `expired` with the reason `grant_expired` when the grant's `expires_at` passes first.
 8. Rejection. The ask becomes `rejected`. A rationale is optional. For the time of rule 1 the same request with the same token is not asked again: the enforcement point refuses it (section 5.12).
 9. Each change of state makes one `decision.resolved` message for the enforcement point that raised the ask: `approve` with the grant, `reject`, or `expire` (for `ttl`, `ladder_exhausted` and `no_ladder`; not for `grant_expired`). Its `event_id` is `dec-` and the ID of the ask (rule 1). The enforcement point fetches them (section 6.2).
@@ -453,8 +454,8 @@ The decision service keeps asks in its ask store (`service.asks`), a SQLite file
 | Tier | Rule |
 | --- | --- |
 | `low` | Act; single approver if asked; no cool-off |
-| `medium` | Policy author and reviewer MUST differ; one person holding both roles gets a cool-off between authoring and reviewing |
-| `high` | Always ask; the approver records a written rationale, stored as precedent after review |
+| `medium` | The author and reviewer of a policy change MUST differ (section 5.5, phase 3); a policy author cools off before approving an ask (section 5.4) |
+| `high` | Always ask; the approver records a written rationale, stored as precedent after review; a policy author cools off before approving an ask (section 5.4) |
 
 Ask-triggers are rule-based: authority gap, ambiguity, low confidence with high stakes, novelty (no matching precedent), goal conflict. Tier and novelty are built first; the others are rule hooks.
 
@@ -465,7 +466,7 @@ In phase 1 the `tier` trigger is built: a request for a `high` tool is an ask wh
 - The accountable human, the agent's owner and the approver are compared, not agent identifiers.
 - An agent's owner MUST NOT approve that agent's escalated action above the low tier.
 - When a subject is present, the subject MUST NOT approve their own request above the low tier.
-- Where one person holds both author and reviewer roles, `cool_off_minutes` applies.
+- Above the low tier, a holder of `policy_author` cools off for `cool_off_minutes` before approving (below).
 
 Who may decide an ask (decisions of 30 November 2026):
 
@@ -474,6 +475,13 @@ Who may decide an ask (decisions of 30 November 2026):
 - The requester is the subject, when there is one. The subject is matched to a person through `people` (section 4.1): the person whose `subjects` list `{issuer, id}` equal to the subject's. Above the low tier, an approver who is that person, or whose person ID equals the subject's `id`, is refused with `requester`.
 - A `medium` or `high` ask from a subject that matches no person carries the warning `subject_unmatched`, shown with the ask, because the requester check cannot then be made in full.
 - The low tier has no separation of duties: any eligible approver may decide.
+
+Cool-off (decisions of 8 and 9 December 2026). A person who writes the rules does not approve under them straight away:
+
+- It applies to a holder of the `policy_author` role who approves a `medium` or `high` ask. It does not stop a rejection, and it applies to no one else. The ask is still shown and notified to them.
+- They are refused with `cool_off` until `roles.cool_off_minutes`, 60 if it is not set, have passed since the authority rules last changed.
+- The authority rules are `agents`, `tools`, `bindings`, `policy_sections`, `roles`, `ladders` and `people` in the service's config. The decision service keeps, in its ask store, a SHA-256 of their canonical JSON and the time it first held it, and records a new time when the hash differs from the last one. Signing a bundle again or restarting the service does not start the clock again. A change takes effect when the service is restarted with it. A new ask store starts the clock when it is made.
+- Cool-off does not stop the author from shortening `cool_off_minutes`; a change to the rules is governed by section 5.5, which is phase 3.
 ### 5.5 Policy change and authority diff
 
 A change to `ritvo.yaml` goes through author, sign-off, version and log. A change touching bindings with an `owner_team` needs sign-off from each owning team, at the tier of the most sensitive tool it touches. The authority diff compares compiled policy and flags:
@@ -484,6 +492,17 @@ A change to `ritvo.yaml` goes through author, sign-off, version and log. A chang
 4. a removed ask
 5. a new upstream host
 6. a widening of scopes a user's agent can use on the user's behalf
+
+The authority diff is worked out from the structure of the policy (section 12). It compares an earlier policy, its tools with their tiers and its bindings, with a config. An agent can act on a tool when it has a binding for it and no `deny` binding; it asks when a binding says `ask` or the tool is `high`, and a limit that several bindings give is the lowest of them. A tool with no tier is `high`. The flags built are:
+
+| Flag | When |
+| --- | --- |
+| `new_reach` | An agent can act on a tool it could not before |
+| `raised_limit` | A limit is higher than before, or gone |
+| `tier_downgrade` | A tool's tier is lower than before |
+| `removed_ask` | An agent that had to ask now does not |
+
+The diff gives the sign-off tier, the highest tier, before or after, of any tool in a flag; the `owner_team` of the bindings in the new config that a flag touches; and the tools touched by a binding with no `owner_team`. Flags 5 and 6, a new upstream host and wider scopes, are not worked out, because `ritvo.yaml` holds no upstream host and no scopes; the diff says they were not checked, which is not a pass. Changes to `roles`, `ladders`, approval bands, `people` or `fail_open_low` are not compared. The sign-off flow that acts on the diff is phase 3.
 
 The same check runs in `ritvo check`. A denied call records a proposed binding that a policy author can promote to a change request in one action; it is system-generated, never agent-authored.
 
@@ -584,6 +603,7 @@ protection.remove()  # undoes it
 - A call released by a grant runs. The middleware writes a ledger entry of type `grant` with the grant ID and outcome `accepted`, and sends `grant.used` with `accepted` and then `request.executed` with `success`, or `error` when the tool's result is an error, and the time it took.
 - Fetching grants. When `decision_service` is set, the middleware records each ask it raises in `grants.path` with its expiry, and while any is open it fetches `GET /v1/decisions` (section 6.2) every 10 seconds, from a background thread that `remove()` stops. When a call is an ask and the middleware waits on an ask for the same fingerprint, it fetches once before it answers, at most once every 2 seconds. An approval's grant is kept in `grants.path`; a rejection or expiry closes the ask it waits on. The cursor of the last decision fetched is kept in the same file. A grant it holds still releases a call when the decision service cannot be reached (section 5.6). When it fetches a `reject` decision it keeps the escalation ID with a time, the decision's `timestamp` plus the tool's `approval_ttl_minutes`; a call that is an ask with that escalation ID before that time, and has no grant, is refused with `{"error": "denied", "reason": "rejected"}`, raises no ask and is written to the ledger as a decision with the outcome `rejected`. After that time, or after an ask that expired or was used, the call raises an ask as any other.
 - The bundle is read at start from `bundle.path`. When it is stale or missing and a decision service is set, the middleware fetches `/v1/bundles/latest` (section 6.2), at most once every 30 seconds; a bundle that does not verify or is older than the one held is refused and logged. If it cannot get a current bundle, section 5.6 decides.
+- Self-report. When `decision_service` is set, in either mode, `protect` reports at start-up the tools registered on an `MCPServer` at that moment, before it returns; a service that does not answer is logged. A low-level `Server` has no way to list its tools without a client, so it reports nothing at start-up. After that the middleware reads the answer to each `tools/list` that passes through it, over every page, and when a tool is new or changed it sends `inventory.reported` with all the tools it has seen. The answer is passed on unchanged and the send is not waited on; a report that is lost is sent again only when a tool changes or the server restarts. The report is an inventory (section 4.8) that holds tools only: each is `source: mcp` with `server` the enforcement point's ID, the ID `<enforcement point>/<tool name>`, hashes of the description and input schema, the annotations and the proposed tier of section 7.6. The description itself is never sent. A tool added after `protect`, or any tool of a low-level `Server`, is not reported until a client lists it: a missing tool is not known to be absent.
 - The SDK's middleware list is marked provisional, so the SDK is pinned to `mcp>=2.3,<3` and a test fails if the middleware signature changes.
 
 ## 6. Interfaces
@@ -595,7 +615,7 @@ Every message carries `contract_version`, `event_id` (idempotency key), `timesta
 - `ask.requested`: `request_fingerprint`, `principal`, `boundary`, `tool`, parameters or a parameter hash with a body reference, `policy_version`, `trace_id` if available
 - `call.denied`: `principal`, `boundary`, `tool`, parameters seen, `binding_id`, reason
 - `grant.used`, `request.executed`, `request.expired`: fingerprint and outcome
-- `inventory.reported`: an inventory fragment from the middleware at start-up
+- `inventory.reported`: the tools an enforcement point's server offers
 - `limit.near`: only where the enforcement point enforces limits
 
 Governance OS to enforcement point:
@@ -624,7 +644,7 @@ Shared types. A `principal` is the object of section 4.2; `mode` is `attended` o
 | `grant.used` | `request_fingerprint`, `grant_id`, `outcome` (`accepted` or `refused`) |
 | `request.executed` | `request_fingerprint`, `grant_id` (string or null), `outcome` (`success` or `error`), `latency_ms` (integer or null) |
 | `request.expired` | `request_fingerprint`, `reason` |
-| `inventory.reported` | `inventory`: an inventory fragment of section 4.8, checked by the inspector's schema when it is built in phase 2 |
+| `inventory.reported` | `inventory`: an inventory of section 4.8 that holds tools only (section 5.12), checked by the inspector's schema |
 | `limit.near` | `principal`, `tool`, `limit` (name), `limit_value` and `observed` (numbers) |
 | `policy.published` | `policy_version` (integer), `bundle` (the object of section 4.6), `ask_trigger_rules` (list of objects), `author`, `approvers` (list), `effective_date` (RFC 3339) |
 | `decision.resolved` | `request_fingerprint`, `escalation_id`, `outcome` (`approve`, `reject` or `expire`), `approver` (string or null), `rationale_ref` (string or null), `grant` (the compact JWS of section 4.5; required for `approve`, null otherwise) |
@@ -660,6 +680,8 @@ In phase 1 the service has the first three endpoints; the rest are phase 2. The 
 - `POST /v1/asks/{id}/resolve` takes `{"outcome": "approve" | "reject", "rationale": <string or null>}`. It answers 200 with the ask, or 409 `{"error": <code>}` with a code of section 5.2, rule 6, or 404 `{"error": "not_found"}`. A body that is not that object, or a rationale longer than 2000 characters, is 400 `{"error": "invalid_request"}`. The approver is the signer.
 - `ritvo serve` runs the service (section 6.3). It reads a complete `ritvo.yaml`, the grant signing key, the HMAC keys of the enforcement points and `service.approver_keys`, and binds to `service.host` and `service.port`. It refuses a host that is not a loopback or private address (by loading, section 4.1), and a missing grant signing key. An enforcement point whose HMAC key is not in the secrets store is logged by ID and cannot reach the service.
 
+An `inventory.reported` is accepted only when its inventory is valid (section 4.8), has no agents, servers or findings, and every tool's `server` is the sender and its ID begins with the sender's ID and `/`; otherwise it is 400 `{"error": "invalid_message"}` and nothing is written. The service keeps the latest accepted one of each enforcement point in its config as `<service.inventories>/<enforcement point>.json`, written whole, which `ritvo import` (section 7.7) and `ritvo inspect --inventory ... --compare` (section 7.8) read.
+
 ### 6.3 CLI
 
 | Command | Purpose |
@@ -683,7 +705,7 @@ In phase 1 the service has the first three endpoints; the rest are phase 2. The 
 | `ritvo import-doa <matrix.csv> [--intake <dir>] [--no-input]` | Read a delegation-of-authority matrix exported as CSV, confirm how it is read, and write draft approval bands and roles (section 8.4) |
 | `ritvo init --questionnaire [--out <dir>] [--no-input]` | Ask a short fixed set of questions and write a first draft `ritvo.yaml` with defaults per tier (section 8.7) |
 | `ritvo init --draft <file> --issuer <iss> --audience <aud> --jwks-url <url> [--name <name>] [--secrets <backend>] [--out <file>]` | Complete a draft `ritvo.yaml` for observe mode and make the bundle signing key if there is none (section 6.5) |
-| `ritvo check [--config <file>] [--online]` | Check the config, secrets, bundle, engine and ledger (section 6.5) |
+| `ritvo check [--config <file>] [--online]` | Check the config, secrets, bundle, engine and ledger, and show the authority diff against the applied bundle (section 6.5) |
 | `ritvo apply [--config <file>]` | Compile, sign and write a bundle and the keys it needs (section 6.5). The sign-off flow is phase 3 |
 | `ritvo serve [--config <file>]` | Run the decision service on `service.host` and `service.port` (section 6.2) |
 | `ritvo approver key <person> [--config <file>]` | Make the approver's key in their secrets store if there is none, and add its public key to `service.approver_keys`; a different key already there under that person ID is refused (section 6.2) |
@@ -728,7 +750,7 @@ All four read and write files in the current folder by default, never print a se
 
 `ritvo apply`: compiles the config (section 4.6), signs the bundle with the signing key, and writes `bundle.path` and `bundle.keys` (section 4.1). The `policy_version` is one more than the version of the bundle already at `bundle.path` if it verifies with the keys already at `bundle.keys`, otherwise 1. `bundle.keys` keeps the keys it had and adds the key of this signature, so older bundles still verify. `grants.keys` is written the same way with the public grant signing key, which `ritvo apply` makes if there is none. Both files are written whole, a temporary file first. The command writes one ledger entry of type `policy_change` with the `policy_version`, `outcome` `applied` and no approver, and prints the version and the key ID. It refuses a config that is not complete and valid. In phase 1 there is no sign-off flow: the bundle is signed locally, and the command says so; the sign-off flow of section 5.5 is phase 3.
 
-`ritvo check`: prints one line for each check, `ok`, `warn` or `FAIL`, and exits non-zero if any is `FAIL`. The checks are: the config loads as a complete file; the secrets provider (a provider that is for development is a `warn`); every `secret://` reference in the config resolves, by name only; the signing key is present and a valid seed; `bundle.keys` has at least one key and the bundle at `bundle.path` verifies with them (a missing bundle is a `FAIL`, a stale one a `warn`); the bundle was compiled from the current config (a `warn` that names `ritvo apply` if the config has changed since); the Cedar engine loads the bundle and passes its canary; the ledger verifies; the grant signing key is present (a `warn` when it is not, as for an enforcement-only host) and `grants.keys` holds at least one key and, when this host holds the grant signing key, its public key (a `FAIL` otherwise); every tier that has an `ask` binding or a `high` tool, and every approval band, has a ladder whose roles each have at least one holder (a `FAIL`); a tool whose `approval_ttl_minutes` ends before its ladder could reach the last step, that is a TTL less than `timeout_minutes` times one less than the number of steps, is a `warn` that names both values; every `people` subject names a configured issuer; every person in `service.approver_keys` holds a role (a `warn` otherwise). With `--online` it also fetches each issuer's key set and the decision service's `/v1/keys`. The authority diff is added in phase 3.
+`ritvo check`: prints one line for each check, `ok`, `warn` or `FAIL`, and exits non-zero if any is `FAIL`. The checks are: the config loads as a complete file; the secrets provider (a provider that is for development is a `warn`); every `secret://` reference in the config resolves, by name only; the signing key is present and a valid seed; `bundle.keys` has at least one key and the bundle at `bundle.path` verifies with them (a missing bundle is a `FAIL`, a stale one a `warn`); the bundle was compiled from the current config (a `warn` that names `ritvo apply` if the config has changed since); the Cedar engine loads the bundle and passes its canary; the ledger verifies; the grant signing key is present (a `warn` when it is not, as for an enforcement-only host) and `grants.keys` holds at least one key and, when this host holds the grant signing key, its public key (a `FAIL` otherwise); every tier that has an `ask` binding or a `high` tool, and every approval band, has a ladder whose roles each have at least one holder (a `FAIL`); a tool whose `approval_ttl_minutes` ends before its ladder could reach the last step, that is a TTL less than `timeout_minutes` times one less than the number of steps, is a `warn` that names both values; every `people` subject names a configured issuer; every person in `service.approver_keys` holds a role (a `warn` otherwise). With `--online` it also fetches each issuer's key set and the decision service's `/v1/keys`. When the bundle verifies, the authority diff (section 5.5) compares it with the config: `ok` when nothing is wider, otherwise one `warn` for each flag, one with the sign-off tier and owner teams, one naming tools with no `owner_team` if any, and one naming the flags not checked.
 
 ### 6.6 The demo
 
@@ -769,7 +791,7 @@ Sources in v0:
 | Code and environment scan | Framework imports and the names of environment variables such as `*_BASE_URL` and `*_API_KEY`, never values, in operator-named directories (section 7.5) | No | 0 |
 | Registry export | A client platform's agent export file, mapped by an adapter in `connectors/registry` (section 7.3) | No | 0 |
 | MCP introspection | `initialize` and `tools/list` on a named server; tool annotations; for HTTP servers the OAuth protected resource metadata (RFC 9728) | Yes, with consent | 1 |
-| Middleware self-report | The middleware sends `inventory.reported` at start-up | Already inside the client | 2 |
+| Middleware self-report | The middleware sends `inventory.reported` at start-up and when listed tools change (section 5.12) | Already inside the client | 2 |
 
 Rules:
 
@@ -1585,7 +1607,7 @@ Not drafted, as in section 8.5: `enforcement`, `identity`, `secrets`, `policy_se
 | S20 | Tampered signature | Refused |
 | S21 | Decision service down after approval | A valid unexpired grant works; new asks fail per tier |
 
-S01 to S10 apply to a control plane that holds and releases. S01 to S08 and S10 are run in CI against the mock and the decision service (`tests/scenarios/`); S09 needs the authority diff of section 5.5. S11 to S21 apply to an enforcement point that accepts grants. An adapter or enforcement point is called supported only when it passes every scenario that applies to it.
+S01 to S10 apply to a control plane that holds and releases. S01 to S08 and S10 are run in CI against the mock and the decision service, and S09 against the authority diff of section 5.5 as `ritvo check` runs it (`tests/scenarios/`). S11 to S21 apply to an enforcement point that accepts grants. An adapter or enforcement point is called supported only when it passes every scenario that applies to it.
 
 ## 11. Versioning
 
@@ -1642,14 +1664,14 @@ Platform rules for contributors:
 
 ## 14. Phases
 
-The PRD (section 7) defines the phases: 0 See, 1 Observe, 2 Decide, 3 Govern, then 4 and 5. This section maps them to the sections of this spec and records status as of 2 December 2026. "Specified" means this spec defines it. "Built" means the code is on the main branch.
+The PRD (section 7) defines the phases: 0 See, 1 Observe, 2 Decide, 3 Govern, then 4 and 5. This section maps them to the sections of this spec and records status as of 9 December 2026. "Specified" means this spec defines it. "Built" means the code is on the main branch.
 
 | Phase | Spec sections in force | Built | Specified, not built |
 | --- | --- | --- | --- |
 | 0 See | 4.8 inventory; 6.3 `review`, `diagnose`, `inspect`; 7, 7.1, 7.2, 7.3, 7.4, 7.5 inspector; 8, 8.1, 8.2, 8.3, 8.4 diagnostic; 9 assisted drafting and evidence rules | `ritvo review` with the scoring contract (8.1); intake templates and reader, `ritvo diagnose <dir>` with suggested fixes and `--fix` (8.2); DoA import, drafting the approval bands of 4.1 (8.4); inventory format (4.8); registry exports (7.3); owner overlay (7.4); config discovery (7.1); code and environment scan (7.5); the inspect report from one inventory (7.2); the draft `ritvo.yaml`, authority matrix and gap report from `ritvo diagnose` (8.5); drafted answers for `agents.inventory`, `agents.owner` and `agents.reach`, and the additive re-run with `--previous` (8.3); the `documented` basis and its cap (8.1); the interview (8.6); questionnaire init (8.7); the findings `agent.no_owner`, `tool.destructive_unowned` and `identity.shared_key_name` (7); `mcp.no_auth`, the report's comparison with a previous inventory, `--pdf` and `--redact`, built in phase 1 (7, 7.8 to 7.10) | The Observe answers other than `record.decisions` and `record.identity` (8.3), which wait for phase 2 |
 | 1 Observe | 4.2 principal; 4.3 binding evaluation; 4.4 fingerprint; 4.6 bundle; 4.7 ledger; 5.1 request evaluation; 5.6 fail modes; 5.7 modes; 5.8 refusal; 6.1, 6.2 contract and decision service; 7 MCP introspection | The adapter contract v0.2 envelope, messages and request signing (6.1); canonical JSON, fingerprints and hashes (4.4, 4.9); the ledger with redaction and `ritvo audit verify` and `export` (4.7); the secrets interface with keyring, env_file and memory providers (4.10); `ritvo.yaml` loading (4.1); the bundle, its compile and signature, and the Cedar engine with the canary (4.3, 4.6, 5.9 controls 2, 4 and 5); identity and the principal chain with scope widening (5.10); the evaluation core (5.11); the decision service's events, bundle and key endpoints (6.2); the mock control plane, without hold and release until phase 2, part B (6.4); the MCP middleware with `protect` and `remove` (5.12); `ritvo init --draft`, `apply` and `check` (6.5); `ritvo demo` and `examples/mcp-demo` (6.6); `record.decisions` and `record.identity` drafted from the ledger (8.3); controls 1 and 3 of 5.9 in CI (the lockfile, `pip-audit`, the SBOM and the Cedar oracle); MCP introspection with `--connect` and per-server consent, inventory `schema_version` 3 and the finding `mcp.no_auth` (4.8, 7, 7.6); `ritvo import` and the draft change request (7.7); the comparison with a previous scan and `inventory.diff.json` (7.8); `--redact` (7.9); `--pdf` (7.10) | The other Observe answers (phase 2) |
-| 2 Decide | 4.1 approval bands at ask time; 4.5 grant; 5.2 ask lifecycle; 5.3 tiers; 5.4 separation of duties; 6.2 asks, decisions and approver signature; 10 scenarios S01 to S21; 7 middleware self-report | Part A: `people`, `grants` and `service` in `ritvo.yaml` (4.1); grants minted, checked and used once, with a separate grant key (4.5); the ask store with approval bands, ladders, timeouts, linking and expiry (5.2); who may decide an ask (5.4); the escalation ID and the `grant_refused` body (5.8); grants held, fetched and checked by the MCP middleware (5.12); `/v1/decisions`, `/v1/asks` and the approver signature, and `ritvo serve` (6.2); `ritvo approver key` and `ritvo approve` (6.3); the new checks of `ritvo check` (6.5); scenarios S11 to S21 in CI (10). Part B: asks with an attempt number, the rejected-request refusal and `request.executed` closing an ask (5.2, 5.8, 5.12, 6.2); the mock's hold and release, with its service link, polling, expiry and outage (6.4); scenarios S01 to S08 and S10 in CI (10). Part C: the approvals page and passkeys, with enrolment by a one-time code from `ritvo approver enrol` (6.2, 6.3, 6.7), and the signed webhook notification of each ladder step (5.2, 6.8) | Part D, cool-off, `inventory.reported`, S09 and the rest of the suite |
-| 3 Govern | 5.3 novelty and precedent; 5.5 policy change and authority diff; metrics | Nothing | All of it |
+| 2 Decide | 4.1 approval bands at ask time; 4.5 grant; 5.2 ask lifecycle; 5.3 tiers; 5.4 separation of duties; 6.2 asks, decisions and approver signature; 10 scenarios S01 to S21; 7 middleware self-report | Part A: `people`, `grants` and `service` in `ritvo.yaml` (4.1); grants minted, checked and used once, with a separate grant key (4.5); the ask store with approval bands, ladders, timeouts, linking and expiry (5.2); who may decide an ask (5.4); the escalation ID and the `grant_refused` body (5.8); grants held, fetched and checked by the MCP middleware (5.12); `/v1/decisions`, `/v1/asks` and the approver signature, and `ritvo serve` (6.2); `ritvo approver key` and `ritvo approve` (6.3); the new checks of `ritvo check` (6.5); scenarios S11 to S21 in CI (10). Part B: asks with an attempt number, the rejected-request refusal and `request.executed` closing an ask (5.2, 5.8, 5.12, 6.2); the mock's hold and release, with its service link, polling, expiry and outage (6.4); scenarios S01 to S08 and S10 in CI (10). Part C: the approvals page and passkeys, with enrolment by a one-time code from `ritvo approver enrol` (6.2, 6.3, 6.7), and the signed webhook notification of each ladder step (5.2, 6.8). Part D: cool-off (5.4); the authority diff in `ritvo check` and scenario S09 (5.5, 6.5, 10); the middleware's self-report and the kept inventories (5.12, 6.2) | The Observe answers `agents.new_tools`, `approval.self` and `escalation.waiting` (8.3); a bundle that stays current without `ritvo apply` being run again (4.6) |
+| 3 Govern | 5.3 novelty and precedent; 5.5 policy change and authority diff; metrics | The authority diff, in phase 2 (5.5) | The rest |
 | 4 and 5 | Not yet specified beyond the platform note in 13 | Nothing | None |
 
 Items in this spec marked (verify) are not agreed and are not built from until they are confirmed. Section 12 lists them.
@@ -1696,3 +1718,4 @@ Append-only. A change adds a row; earlier rows are not edited.
 | 0.33-draft | 2 December 2026 | Phase 2, part B built (5.2, 5.8, 5.12, 6.2, 6.4, 10) and the build status brought up to date (14). Rules the build relies on, written down: an approval for a request the mock has already expired is late; a mock with no service link holds nothing; an upstream that raises gives 502 and the outcome `execution_error`. | Pull request for phase 2, part B |
 | 0.34-draft | 4 December 2026 | Phase 2, part C defined: the approvals page and passkeys (6.7), the one-time enrolment code (6.2, 6.3), the webhook notification (6.8), `service.passkeys`, `rp_id`, `origin` and `notify` (4.1), notification of each ladder step (5.2), the passkey requirement in section 9, and the open item on CLI confirmation closed (12). | Decisions of 4 December 2026: a passkey assertion for every decision; a read-only login session; enrolment by a one-time code from `ritvo approver enrol`; one webhook; a notification at each ladder step; `ritvo approve` unchanged |
 | 0.35-draft | 4 December 2026 | Phase 2, part C built (4.1, 5.2, 6.2, 6.3, 6.7, 6.8, 9) and the build status brought up to date (14). Rules the build relies on, written down: the page link of a notification is `service.origin` plus `/approvals`; a notification is queued under the ask's lock straight after the ask changes; htmx is vendored with its licence. | Pull request for phase 2, part C |
+| 0.36-draft | 9 December 2026 | Phase 2, part D defined and built: cool-off for a policy author, measured from the last change to the authority rules (5.2, 5.4); the authority diff with four of its six flags, run by `ritvo check`, and S09 (5.5, 6.5, 10); the middleware's self-report at start-up and from `tools/list`, and the inventories the service keeps (4.1, 5.12, 6.1, 6.2, 7); build status (14). | Decisions of 8 and 9 December 2026: a minimal diff now; cool-off at ask approval, from the last change to the rules rather than the bundle's issue time; keep the latest report as an inventory file |

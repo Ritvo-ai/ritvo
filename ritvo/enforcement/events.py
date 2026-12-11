@@ -7,6 +7,7 @@ from ritvo.adapter_contract.messages import (
     AskRequested,
     CallDenied,
     GrantUsed,
+    InventoryReported,
     RequestExecuted,
     RequestExpired,
 )
@@ -122,4 +123,17 @@ def request_expired(
         source=source,
         request_fingerprint=fingerprint,
         reason=reason,
+    )
+
+
+def inventory_reported(
+    inventory: dict[str, Any], source: str, event_id: str, timestamp: str
+) -> InventoryReported:
+    return InventoryReported(
+        contract_version="0.2",
+        type="inventory.reported",
+        event_id=event_id,
+        timestamp=timestamp,
+        source=source,
+        inventory=inventory,
     )
