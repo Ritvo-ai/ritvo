@@ -71,7 +71,28 @@ MESSAGES = {
         "request.executed", request_fingerprint=HASH, grant_id=None, outcome="success", latency_ms=5
     ),
     "request.expired": _message("request.expired", request_fingerprint=HASH, reason="ttl"),
-    "inventory.reported": _message("inventory.reported", inventory={"agents": []}),
+    "inventory.reported": _message(
+        "inventory.reported",
+        inventory={
+            "schema_version": 3,
+            "generated_at": "2026-11-23T10:00:00Z",
+            "tool": "ritvo-inspect 0.0.1",
+            "manifest": {
+                "paths": [],
+                "files_read": 0,
+                "unreadable": [],
+                "servers_contacted": [],
+                "env_names_seen": [],
+                "registry_exports": [],
+                "owner_overlays": [],
+            },
+            "agents": [],
+            "mcp_servers": [],
+            "tools": [],
+            "identity": {"issuers": []},
+            "findings": [],
+        },
+    ),
     "limit.near": _message(
         "limit.near", principal=_principal(), tool="t", limit="max_v", limit_value=10, observed=9
     ),
@@ -263,3 +284,30 @@ def test_the_public_keys_need_no_signature(service: Service) -> None:
     assert response.status_code == 200
     assert response.json() == json.loads(json.dumps(service.jwks))
     assert response.json()["keys"][0]["kty"] == "OKP"
+
+
+def test_a_report_about_another_server_is_refused_and_not_written(service: Service) -> None:
+    message = json.loads(json.dumps(MESSAGES["inventory.reported"]))
+    message["inventory"]["tools"] = [
+        {
+            "id": "other/pay",
+            "source": "mcp",
+            "server": "other",
+            "sdk": None,
+            "platform_ref": None,
+            "calls": [],
+            "description_hash": "sha256:" + "0" * 64,
+            "input_schema_hash": "sha256:" + "0" * 64,
+            "annotations": {
+                "readOnly": None,
+                "destructive": None,
+                "idempotent": None,
+                "openWorld": None,
+            },
+            "proposed_tier": None,
+            "reached_by": [],
+        }
+    ]
+    response = service.post(message)
+    assert response.status_code == 400 and response.json() == {"error": "invalid_message"}
+    assert not service.ledger.contains(message["event_id"])

@@ -26,7 +26,7 @@ from ritvo.governance_os.escalation.ladder import (
     usable,
 )
 from ritvo.governance_os.grants.mint import mint
-from ritvo.governance_os.roles.authority import person_of, refusal
+from ritvo.governance_os.roles.authority import cooling_off, person_of, refusal, rules_digest
 from ritvo.ledger.event import LedgerEvent
 from ritvo.ledger.redact import REDACTOR
 from ritvo.ledger.store import Ledger
@@ -54,6 +54,9 @@ CREATE TABLE IF NOT EXISTS outbox (
   escalation_id TEXT NOT NULL, attempt INTEGER NOT NULL, step INTEGER NOT NULL,
   body TEXT NOT NULL, tries INTEGER NOT NULL DEFAULT 0, next_at REAL NOT NULL,
   state TEXT NOT NULL DEFAULT 'queued'
+);
+CREATE TABLE IF NOT EXISTS rules (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT, digest TEXT NOT NULL, since REAL NOT NULL
 );
 """
 
@@ -159,6 +162,20 @@ class Asks:
             "SELECT doc FROM asks WHERE state IN ('pending', 'approved') ORDER BY requested_at"
         ).fetchall()
         return [dict(json.loads(row[0])) for row in rows]
+
+    # cool-off (section 5.4)
+
+    def rules_since(self, now: float) -> float:
+        """When the service first held the authority rules it holds now. Records a change."""
+        with self._lock:
+            digest = rules_digest(self._config)
+            row = self._db.execute(
+                "SELECT digest, since FROM rules ORDER BY seq DESC LIMIT 1"
+            ).fetchone()
+            if row is not None and row[0] == digest:
+                return float(row[1])
+            self._db.execute("INSERT INTO rules (digest, since) VALUES (?, ?)", (digest, now))
+            return now
 
     # notifications (section 6.8)
 
@@ -461,6 +478,13 @@ class Asks:
                 code = "expired" if ask["state"] == "expired" else "not_open"
             else:
                 step, code = refusal(self._config, ask, person)
+                if (
+                    code is None
+                    and outcome == "approve"
+                    and ask["tier"] != "low"
+                    and cooling_off(self._config, person, self.rules_since(now), now)
+                ):
+                    code = "cool_off"
                 if code is None and outcome == "approve" and ask["tier"] == "high" and not text:
                     code = "rationale_required"
             if code is not None:
