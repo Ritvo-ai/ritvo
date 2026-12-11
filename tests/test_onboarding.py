@@ -284,3 +284,19 @@ def test_stale_bundles_warn(work: Path, monkeypatch: pytest.MonkeyPatch) -> None
     apply_config(_config(work))
     monkeypatch.setattr(time, "time", lambda: time.monotonic() * 0 + 4_000_000_000)
     assert _check(work)["bundle age"] == "warn"
+
+
+def test_an_old_bundle_is_fine_when_a_decision_service_keeps_it_current(
+    work: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import time
+
+    _init(work)
+    apply_config(_config(work))
+    with _config(work).open("a", encoding="utf-8") as handle:
+        handle.write(
+            "decision_service:\n  url: http://localhost:8077\n"
+            "  key_id: ep-1\n  key: secret://ritvo/ep-keys/ep-1\n"
+        )
+    monkeypatch.setattr(time, "time", lambda: time.monotonic() * 0 + 4_000_000_000)
+    assert _check(work)["bundle age"] == "ok"

@@ -170,13 +170,17 @@ class Runtime:
             return False
         self._last_refresh = now
         try:
-            fetched = fetch_latest(self.service, self.service_key_id, self.service_key, self._etag)
-            if fetched is None:
-                return False
-            signed, etag = fetched
-            self.store.install(signed)
-            self._etag = etag
-            return True
+            asked_at = int(self.clock())
+            answer = fetch_latest(
+                self.service, self.service_key_id, self.service_key, asked_at, self._etag
+            )
+            replaced = answer.bundle is not None
+            if answer.bundle is not None:
+                self.store.install(answer.bundle)
+                self._etag = answer.etag
+            if answer.confirmed:
+                self.store.confirm(asked_at)
+            return replaced
         except Exception as exc:
             log.warning("the bundle was not refreshed: %s", type(exc).__name__)
             return False

@@ -310,7 +310,13 @@ def check_config(
             held.bundle.issued_at.split(".")[0].rstrip("Z"), "%Y-%m-%dT%H:%M:%S"
         )
         age = (time.time() - issued.replace(tzinfo=UTC).timestamp()) / 60
-        if age > held.bundle.max_age_minutes:
+        if config.decision_service is not None:
+            add(
+                "ok",
+                "bundle age",
+                f"{int(age)} minutes old; the decision service keeps it current while reachable",
+            )
+        elif age > held.bundle.max_age_minutes:
             add(
                 "warn",
                 "bundle age",

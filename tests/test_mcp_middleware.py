@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Any
 
 import httpx
-from conftest import ISS, Stack, make_stack, write_enforcement_files
+from conftest import ISS, NOW, Stack, make_stack, write_enforcement_files
 from mcp import Client
 from mcp.server.auth.provider import AccessToken, TokenVerifier
 from mcp.server.auth.settings import AuthSettings
@@ -15,6 +15,7 @@ from pydantic import AnyHttpUrl
 from starlette.testclient import TestClient
 
 from ritvo.adapter_contract.bundle import encode_signed_bundle
+from ritvo.adapter_contract.signing import HEADER_SIGNATURE, sign_response
 from ritvo.enforcement.mcp_middleware import protect, token_verifier
 from ritvo.governance_os.routing.publish import publish_bundle
 
@@ -333,3 +334,26 @@ def test_refresh_installs_a_newer_bundle_and_refuses_an_older_one(tmp_path: Path
     assert setup.protection.runtime.store.bundle.policy_version == 5  # type: ignore[union-attr]
     assert setup.protection.refresh() is False
     assert setup.protection.runtime.store.bundle.policy_version == 5  # type: ignore[union-attr]
+
+
+def test_only_a_signed_304_keeps_the_bundle_held_current(tmp_path: Path) -> None:
+    setup, _ = _setup(tmp_path)
+    runtime = setup.protection.runtime
+    now = [NOW + 3 * 3600]
+    runtime.clock = lambda: now[0]
+    runtime.store._clock = lambda: now[0]
+    assert runtime.store.is_stale()
+    runtime._etag = '"e"'
+
+    def signed(request: httpx.Request) -> httpx.Response:
+        proof = sign_response(request.headers[HEADER_SIGNATURE], 304, '"e"', b"a-key")
+        return httpx.Response(304, headers={"etag": '"e"', **proof})
+
+    _service(signed, setup)
+    assert runtime.refresh(force=True) is False
+    assert not runtime.store.is_stale()
+    now[0] += 3600 + 1
+    assert runtime.store.is_stale()
+    _service(lambda request: httpx.Response(304, headers={"etag": '"e"'}), setup)
+    assert runtime.refresh(force=True) is False
+    assert runtime.store.is_stale()

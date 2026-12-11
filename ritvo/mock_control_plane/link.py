@@ -12,10 +12,9 @@ from collections.abc import Callable
 
 import httpx
 
-from ritvo.adapter_contract.bundle import read_signed_bundle
 from ritvo.adapter_contract.messages import DecisionResolved, Message, decode, encode
 from ritvo.adapter_contract.signing import sign
-from ritvo.enforcement.bundles.fetch import BUNDLE_PATH
+from ritvo.enforcement.bundles.fetch import fetch_latest
 from ritvo.enforcement.bundles.store import BundleStore
 
 log = logging.getLogger("ritvo.mock")
@@ -73,16 +72,15 @@ class HttpLink:
 
     def refresh_bundle(self) -> bool:
         """Install the latest bundle if it is new. True when the bundle held was replaced."""
-        headers = sign("GET", BUNDLE_PATH, b"", self._key_id, self._key, self._clock())
-        if self._etag is not None:
-            headers["If-None-Match"] = self._etag
         try:
-            response = self._client.get(BUNDLE_PATH, headers=headers)
-            if response.status_code != 200:
-                return False
-            self._store.install(read_signed_bundle(response.content))
+            asked_at = int(self._clock())
+            answer = fetch_latest(self._client, self._key_id, self._key, asked_at, self._etag)
+            if answer.bundle is not None:
+                self._store.install(answer.bundle)
+                self._etag = answer.etag
+            if answer.confirmed:
+                self._store.confirm(asked_at)
         except Exception as exc:
             log.warning("the bundle was not refreshed: %s", type(exc).__name__)
             return False
-        self._etag = response.headers.get("etag")
-        return True
+        return answer.bundle is not None
