@@ -160,12 +160,13 @@ def review(
         ),
     ] = None,
     ledger: Annotated[
-        Path | None,
+        list[Path] | None,
         typer.Option(
             "--ledger",
             exists=True,
             dir_okay=False,
-            help="With --draft: also draft the Observe answers the ledger can give.",
+            help="With --draft: also draft the Observe answers the ledger can give. Give the "
+            "middleware's ledger and the decision service's ledger, each with --ledger.",
         ),
     ] = None,
     interview: Annotated[
@@ -182,7 +183,7 @@ def review(
         _fail("--draft and --interview cannot be combined")
     if previous is not None and not draft:
         _fail("--previous needs --draft")
-    if ledger is not None and not draft:
+    if ledger and not draft:
         _fail("--ledger needs --draft")
     if draft:
         _draft_answers(answers, out, previous, ledger)
@@ -211,16 +212,16 @@ def review(
 
 
 def _draft_answers(
-    inventory: Path, out: Path | None, previous: Path | None, ledger: Path | None = None
+    inventory: Path, out: Path | None, previous: Path | None, ledgers: list[Path] | None = None
 ) -> None:
     target = out if out is not None else inventory.parent / "answers.draft.yaml"
-    inputs = [inventory, *(path for path in (previous, ledger) if path is not None)]
+    inputs = [inventory, *(path for path in (previous, *(ledgers or [])) if path is not None)]
     if any(_same_file(target, path) for path in inputs):
         _fail(f"--out {target} is an input file; choose another path")
     if target.exists():
         _fail(f"{target} already exists")
     try:
-        draft = draft_from_file(inventory, previous, ledger)
+        draft = draft_from_file(inventory, previous, ledgers or [])
     except (InventoryError, ReviewError) as exc:
         _fail(str(exc))
     target.write_text(draft.text, encoding="utf-8", newline="\n")

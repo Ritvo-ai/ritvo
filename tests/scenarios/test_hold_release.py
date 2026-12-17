@@ -125,6 +125,24 @@ def test_s07_the_requester_cannot_approve_their_own_ask(h: MockHarness) -> None:
     ]
 
 
+def test_the_service_ledger_of_a_real_ask_drafts_the_ask_path_answers(tmp_path: Path) -> None:
+    from ritvo.diagnostic.review.draft import ledger_answers
+
+    h = MockHarness(tmp_path)
+    try:
+        token = h.token()
+        ask = eid(h.order(token))
+        assert h.approve(ask, "ursula").status_code == 409  # the requester
+        assert h.approve(ask, "dana").status_code == 200
+        assert h.order(token).status == 200 and len(h.ran) == 1
+        answers = {a.question: a for a in ledger_answers([tmp_path / "ritvo-service-ledger.db"])}
+        assert answers["approval.self"].answer == "prevented"
+        assert answers["escalation.waiting"].answer == "held_no_rule"
+        assert "0 ran before a decision" in answers["escalation.waiting"].note
+    finally:
+        h.close()
+
+
 def test_s08_an_absent_reviewer_escalates_to_the_next_role_after_the_timeout(
     h: MockHarness,
 ) -> None:
