@@ -185,6 +185,30 @@ def test_s10_a_stale_bundle_lets_a_low_tier_read_pass_and_fails_a_high_tier_acti
         h.close()
 
 
+def test_s10_a_bundle_the_service_keeps_confirming_never_goes_stale_and_one_it_cannot_goes_stale(
+    tmp_path: Path,
+) -> None:
+    h = MockHarness(tmp_path)
+    try:
+        for _ in range(3):  # the bundle was issued days ago; the service still says it is current
+            h.advance(24 * 3600)
+            assert eid(h.order(h.token()))
+        h.advance(30 * 60)
+        h.wire.down = True
+        outage = h.order(
+            h.token()
+        )  # confirmed 30 minutes ago, so still current; the ask cannot open
+        assert (outage.status, outage.body["error"]) == (503, "decision_service_unavailable")
+        h.advance(31 * 60)
+        stale = h.order(h.token())
+        assert (stale.status, stale.body["reason"]) == (403, "bundle_stale")
+        h.wire.down = False
+        h.advance(31)
+        assert eid(h.order(h.token()))  # the service confirmed it again
+    finally:
+        h.close()
+
+
 def test_s10_held_calls_wait_through_an_outage_and_release_when_the_service_is_back(
     h: MockHarness,
 ) -> None:

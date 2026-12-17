@@ -30,6 +30,7 @@ class BundleStore:
         self._path = path
         self._clock = clock
         self._signed: SignedBundle | None = None
+        self._confirmed: float | None = None
         if path is not None and path.is_file():
             try:
                 self.install(read_signed_bundle(path.read_bytes()), keep=False)
@@ -49,6 +50,8 @@ class BundleStore:
                 raise BundleError("the bundle is older than the one held")
             if bundle.policy_version == held.policy_version and bundle != held:
                 raise BundleError("a different bundle has the same policy_version as the one held")
+        if held is None or bundle != held:
+            self._confirmed = None
         self._signed = signed
         if keep and self._path is not None:
             temp = self._path.with_name(self._path.name + ".tmp")
@@ -56,11 +59,19 @@ class BundleStore:
             temp.replace(self._path)
         return bundle
 
+    def confirm(self, asked_at: float) -> None:
+        """Record that the decision service said, at `asked_at`, that this bundle is current."""
+        if self._confirmed is None or asked_at > self._confirmed:
+            self._confirmed = asked_at
+
     def is_stale(self) -> bool:
-        """No bundle counts as stale. A bundle is stale `max_age_minutes` after it was issued."""
+        """No bundle counts as stale. A bundle is stale `max_age_minutes` after the later of
+        its `issued_at` and the last time the decision service confirmed it (SPEC 4.6)."""
         bundle = self.bundle
         if bundle is None:
             return True
         issued = datetime.strptime(bundle.issued_at.split(".")[0].rstrip("Z"), "%Y-%m-%dT%H:%M:%S")
-        age_minutes = (self._clock() - issued.replace(tzinfo=UTC).timestamp()) / 60
-        return age_minutes > bundle.max_age_minutes
+        current = issued.replace(tzinfo=UTC).timestamp()
+        if self._confirmed is not None:
+            current = max(current, self._confirmed)
+        return (self._clock() - current) / 60 > bundle.max_age_minutes

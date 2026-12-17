@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 from ritvo.adapter_contract.bundle import encode_signed_bundle, jwks_of, private_key
 from ritvo.adapter_contract.canonical import canonical
 from ritvo.adapter_contract.fingerprint import parameter_hash
-from ritvo.adapter_contract.signing import sign
+from ritvo.adapter_contract.signing import response_is_signed, sign
 from ritvo.governance_os.service.app import create_app
 from ritvo.ledger.store import Ledger
 
@@ -269,6 +269,23 @@ def test_the_bundle_is_served_with_an_etag(service: Service) -> None:
     assert etag.startswith('"') and etag.endswith('"') and len(etag) == 66
     assert service.get("/v1/bundles/latest", extra={"If-None-Match": etag}).status_code == 304
     assert service.get("/v1/bundles/latest", extra={"If-None-Match": '"other"'}).status_code == 200
+
+
+def test_the_bundle_answers_are_signed_for_the_request_they_answer(service: Service) -> None:
+    sent = sign("GET", "/v1/bundles/latest", b"", "ep-1", KEY, NOW)
+    full = service.client.get("/v1/bundles/latest", headers=sent)
+    etag = full.headers["etag"]
+    assert response_is_signed(sent, 200, etag, full.headers, KEY)
+    asked = {**sent, "If-None-Match": etag}
+    same = service.client.get("/v1/bundles/latest", headers=asked)
+    assert same.status_code == 304
+    assert response_is_signed(asked, 304, etag, same.headers, KEY)
+    other = sign("GET", "/v1/bundles/latest", b"", "ep-1", KEY, NOW + 1)
+    assert not response_is_signed(other, 304, etag, same.headers, KEY)  # not for that request
+    assert not response_is_signed(asked, 200, etag, same.headers, KEY)  # not for that status
+    assert not response_is_signed(asked, 304, '"other"', same.headers, KEY)  # not for that bundle
+    assert not response_is_signed(asked, 304, etag, same.headers, b"another-key-than-the-one-used")
+    assert not response_is_signed(asked, 304, etag, {}, KEY)
 
 
 def test_the_bundle_needs_a_signed_request(service: Service) -> None:

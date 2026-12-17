@@ -191,6 +191,35 @@ def test_staleness(stack: Stack) -> None:
     assert BundleStore({}).is_stale()
 
 
+def test_a_confirmation_keeps_the_bundle_current_for_max_age_minutes(stack: Stack) -> None:
+    store = stack.store()
+    hour = 60 * 60
+    stack.clock[0] = NOW + 3 * hour
+    assert store.is_stale()
+    store.confirm(stack.clock[0])
+    assert not store.is_stale()
+    stack.clock[0] += hour
+    assert not store.is_stale()
+    stack.clock[0] += 1
+    assert store.is_stale()
+
+
+def test_a_confirmation_is_not_taken_back_by_an_earlier_one(stack: Stack) -> None:
+    store = stack.store()
+    stack.clock[0] = NOW + 3 * 60 * 60
+    store.confirm(stack.clock[0])
+    store.confirm(NOW)
+    assert not store.is_stale()
+
+
+def test_a_confirmation_belongs_to_the_bundle_it_was_given_for(stack: Stack) -> None:
+    store = stack.store()
+    stack.clock[0] = NOW + 3 * 60 * 60
+    store.confirm(stack.clock[0])
+    store.install(publish_bundle(stack.config, stack.secrets, 2, datetime.fromtimestamp(NOW, UTC)))
+    assert store.is_stale()
+
+
 def test_make_stack_is_repeatable(tmp_path: Path) -> None:
     assert make_stack(tmp_path).signed.bundle.cedar == make_stack(tmp_path).signed.bundle.cedar
     assert isinstance(make_stack(tmp_path).signed.bundle, Bundle)

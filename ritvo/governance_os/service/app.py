@@ -22,7 +22,7 @@ from ritvo.adapter_contract.messages import (
     RequestExecuted,
     decode,
 )
-from ritvo.adapter_contract.signing import SignatureError, verify
+from ritvo.adapter_contract.signing import HEADER_SIGNATURE, SignatureError, sign_response, verify
 from ritvo.governance_os.escalation.asks import Asks, ResolveError
 from ritvo.governance_os.service.approver_auth import verify_approver
 from ritvo.governance_os.service.events import OUTBOUND, to_ledger_event
@@ -138,16 +138,19 @@ def create_app(
 
     @app.get("/v1/bundles/latest")
     async def bundle(request: Request) -> Response:
-        _, refused = await authenticate(request)
+        _, key_id, refused = await authenticated(request)
         if refused is not None:
             return refused
         if bundle_path is None or not bundle_path.is_file():
             return JSONResponse({"error": "no bundle has been published"}, status_code=404)
         data = bundle_path.read_bytes()
         etag = '"' + hashlib.sha256(data).hexdigest() + '"'
+        proof = request.headers[HEADER_SIGNATURE]
         if request.headers.get("if-none-match") == etag:
-            return Response(status_code=304, headers={"ETag": etag})
-        return Response(data, media_type="application/json", headers={"ETag": etag})
+            headers = {"ETag": etag, **sign_response(proof, 304, etag, keys[key_id])}
+            return Response(status_code=304, headers=headers)
+        headers = {"ETag": etag, **sign_response(proof, 200, etag, keys[key_id])}
+        return Response(data, media_type="application/json", headers=headers)
 
     @app.get("/v1/keys")
     async def public_keys() -> Response:

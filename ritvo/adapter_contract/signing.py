@@ -9,6 +9,7 @@ from ritvo.adapter_contract.canonical import sha256_hex
 HEADER_KEY_ID = "Ritvo-Key-Id"
 HEADER_TIMESTAMP = "Ritvo-Timestamp"
 HEADER_SIGNATURE = "Ritvo-Signature"
+HEADER_RESPONSE_SIGNATURE = "Ritvo-Response-Signature"
 MAX_SKEW_SECONDS = 300
 
 
@@ -19,6 +20,32 @@ class SignatureError(Exception):
 def _signature(method: str, path: str, timestamp: str, body: bytes, key: bytes) -> str:
     message = "\n".join((method.upper(), path, timestamp, sha256_hex(body))).encode("utf-8")
     return hmac.new(key, message, "sha256").hexdigest()
+
+
+def _response_signature(request_signature: str, status: int, etag: str, key: bytes) -> str:
+    message = "\n".join(("RESPONSE", request_signature, str(status), etag)).encode("utf-8")
+    return hmac.new(key, message, "sha256").hexdigest()
+
+
+def sign_response(request_signature: str, status: int, etag: str, key: bytes) -> dict[str, str]:
+    """The header that proves a bundle answer came from the service for this one request."""
+    return {HEADER_RESPONSE_SIGNATURE: _response_signature(request_signature, status, etag, key)}
+
+
+def response_is_signed(
+    request_headers: Mapping[str, str],
+    status: int,
+    etag: str,
+    response_headers: Mapping[str, str],
+    key: bytes,
+) -> bool:
+    """True when the answer carries the service's signature over the request it answers."""
+    request_signature = _header(request_headers, HEADER_SIGNATURE)
+    signature = _header(response_headers, HEADER_RESPONSE_SIGNATURE)
+    if request_signature is None or signature is None:
+        return False
+    expected = _response_signature(request_signature, status, etag, key)
+    return hmac.compare_digest(expected.encode("ascii"), signature.encode("utf-8", "replace"))
 
 
 def sign(
