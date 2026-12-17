@@ -19,6 +19,7 @@ from ritvo.inspector.inventory import Inventory, load_inventory
 from ritvo.ledger.store import Entry, Ledger
 
 UNKNOWN = "unknown"
+NO_ASKS = "No asks in the ledgers given; add the decision service's ledger with a second --ledger."
 _DIGEST = re.compile(r"question sha256:([0-9a-f]{64})$")
 
 
@@ -133,12 +134,18 @@ def _read_ledger(ledger_path: Path) -> tuple[list[Entry], str]:
 
 
 def _ask_path(entries: list[Entry]) -> dict[str, int]:
-    """Counts from one ledger of what happened to asks (docs/SPEC.md section 8.3)."""
+    """Counts from one ledger of what happened to asks (docs/SPEC.md section 8.3).
+
+    Only a ledger that records asks gives any: the decision service's. Another ledger may hold
+    an approval or a run for the same request, and counting it too would count it twice.
+    """
     asked = {
         e.entry.parameter_fingerprint
         for e in entries
         if e.entry.type == "escalation" and e.entry.decision == "ask" and e.entry.outcome is None
     }
+    if not asked:
+        return {"asked": 0, "approvals": 0, "ran_first": 0, "refused_self": 0, "by_owner": 0}
     approved: dict[str | None, int] = {}
     for e in entries:
         if e.entry.type == "resolution" and e.entry.decision == "approved":
@@ -152,7 +159,7 @@ def _ask_path(entries: list[Entry]) -> dict[str, int]:
         if used and e.entry.parameter_fingerprint in asked:
             fingerprint = e.entry.parameter_fingerprint
             ran[fingerprint] = min(e.seq, ran.get(fingerprint, e.seq))
-    by_owner_or_requester = 0
+    by_owner = 0
     for e in entries:
         principal = e.entry.principal
         if e.entry.type == "resolution" and e.entry.decision == "approved" and principal:
@@ -160,7 +167,7 @@ def _ask_path(entries: list[Entry]) -> dict[str, int]:
             if person is not None and (
                 person == principal.owner or (principal.subject and person == principal.subject.id)
             ):
-                by_owner_or_requester += 1
+                by_owner += 1
     return {
         "asked": len(asked),
         "approvals": sum(
@@ -173,7 +180,7 @@ def _ask_path(entries: list[Entry]) -> dict[str, int]:
             if e.entry.type == "resolution"
             and e.entry.outcome in ("refused:owner_of_agent", "refused:requester")
         ),
-        "by_owner_or_requester": by_owner_or_requester,
+        "by_owner": by_owner,
     }
 
 
@@ -244,7 +251,7 @@ def ledger_answers(ledger_paths: Sequence[Path]) -> tuple[DraftedAnswer, ...]:
         "approvals": 0,
         "ran_first": 0,
         "refused_self": 0,
-        "by_owner_or_requester": 0,
+        "by_owner": 0,
     }
     for found, _ in read:
         for key, count in _ask_path(found).items():
@@ -253,10 +260,10 @@ def ledger_answers(ledger_paths: Sequence[Path]) -> tuple[DraftedAnswer, ...]:
     self_note = (
         f"{ask_path['refused_self']} approvals were refused because the approver owned the agent "
         f"or made the request; {ask_path['approvals']} approvals were recorded, "
-        f"{ask_path['by_owner_or_requester']} of them by the agent's owner or the person who "
-        "asked. The ledger holds no risk tier, so those may be low tier, which is allowed."
+        f"{ask_path['by_owner']} of them by the agent's owner or by an approver whose ID is the "
+        "requester's. The ledger holds no risk tier, so those may be low tier, which is allowed."
         if ask_path["asked"] or ask_path["approvals"] or ask_path["refused_self"]
-        else "No asks were recorded."
+        else NO_ASKS
     )
     if ask_path["ran_first"]:
         waiting = "proceeds"
@@ -268,7 +275,7 @@ def ledger_answers(ledger_paths: Sequence[Path]) -> tuple[DraftedAnswer, ...]:
         f"{ask_path['asked']} asks were recorded; {ask_path['ran_first']} ran before a decision. "
         "The ledger does not show whether a rule by risk tier was set."
         if ask_path["asked"]
-        else "No asks were recorded."
+        else NO_ASKS
     )
     return (
         DraftedAnswer("record.decisions", decisions, decisions_note, digest, "observed", prefix),

@@ -232,7 +232,7 @@ RAN = {"type": "resolution", "outcome": "success", "parameter_fingerprint": FP}
 def test_no_asks_is_unknown_for_the_ask_path_questions(stack: Stack, tmp_path: Path) -> None:
     answers = _answers(_ledger(stack, tmp_path))
     assert answers["approval.self"].answer == answers["escalation.waiting"].answer == "unknown"
-    assert answers["approval.self"].note == "No asks were recorded."
+    assert "No asks in the ledgers given" in answers["approval.self"].note
 
 
 @pytest.mark.parametrize("code", ["owner_of_agent", "requester"])
@@ -255,7 +255,10 @@ def test_approvals_alone_never_show_prevention_and_the_note_counts_owner_approva
     path = _ask_ledger(stack, tmp_path, [ASK, {**APPROVED, "approver": owner}])
     answer = _answers(path)["approval.self"]
     assert answer.answer == "unknown"  # not_prevented and yes are never drafted
-    assert "1 of them by the agent's owner or the person who asked" in answer.note
+    assert (
+        "1 of them by the agent's owner or by an approver whose ID is the requester's"
+        in answer.note
+    )
     assert "holds no risk tier" in answer.note
 
 
