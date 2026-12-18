@@ -192,8 +192,10 @@ def _run(folder: Path, workspace: Path, calls: list[dict[str, Any]], keep: bool)
     result = ledger.verify()
     decisions = sum(1 for item in ledger.entries() if item.entry.type == "decision")
     protection.remove()
-    answers = [
-        (a.question, a.answer, a.note) for a in ledger_answers(workspace / config.ledger.path)
+    answers = [  # an answer the ledger cannot give yet is not shown
+        (a.question, a.answer, a.note)
+        for a in ledger_answers([workspace / config.ledger.path])
+        if a.answer != "unknown"
     ]
     return DemoResult(
         outcomes, result.entries, decisions, result.ok, answers, workspace if keep else None

@@ -3,6 +3,7 @@
 import hashlib
 import json
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -15,9 +16,10 @@ from ritvo.diagnostic.review.scoring import (
     load_answers,
 )
 from ritvo.inspector.inventory import Inventory, load_inventory
-from ritvo.ledger.store import Ledger
+from ritvo.ledger.store import Entry, Ledger
 
 UNKNOWN = "unknown"
+NO_ASKS = "No asks in the ledgers given; add the decision service's ledger with a second --ledger."
 _DIGEST = re.compile(r"question sha256:([0-9a-f]{64})$")
 
 
@@ -113,8 +115,8 @@ def draft_answers(inventory: Inventory) -> tuple[DraftedAnswer, ...]:
     )
 
 
-def ledger_answers(ledger_path: Path) -> tuple[DraftedAnswer, ...]:
-    """The Observe questions the ledger can answer (docs/SPEC.md section 8.3). It is only read."""
+def _read_ledger(ledger_path: Path) -> tuple[list[Entry], str]:
+    """The entries of a ledger that verifies, and the hash of its last entry. It is only read."""
     if not ledger_path.is_file():
         raise ReviewError(f"{ledger_path.name} does not exist")
     ledger = Ledger(ledger_path)
@@ -125,11 +127,80 @@ def ledger_answers(ledger_path: Path) -> tuple[DraftedAnswer, ...]:
                 f"{ledger_path.name} does not verify (entry {verified.seq}: {verified.problem}); "
                 "nothing was written"
             )
-        entries = [item.entry for item in ledger.entries()]
+        entries = ledger.entries()
     finally:
         ledger.close()
-    head = entries[-1].hash if entries else "0" * 64
-    observed = [e for e in entries if e.type == "decision" and e.principal is not None and e.mode]
+    return entries, entries[-1].entry.hash if entries else "0" * 64
+
+
+def _ask_path(entries: list[Entry]) -> dict[str, int]:
+    """Counts from one ledger of what happened to asks (docs/SPEC.md section 8.3).
+
+    Only a ledger that records asks gives any: the decision service's. Another ledger may hold
+    an approval or a run for the same request, and counting it too would count it twice.
+    """
+    asked = {
+        e.entry.parameter_fingerprint
+        for e in entries
+        if e.entry.type == "escalation" and e.entry.decision == "ask" and e.entry.outcome is None
+    }
+    if not asked:
+        return {"asked": 0, "approvals": 0, "ran_first": 0, "refused_self": 0, "by_owner": 0}
+    approved: dict[str | None, int] = {}
+    for e in entries:
+        if e.entry.type == "resolution" and e.entry.decision == "approved":
+            fingerprint = e.entry.parameter_fingerprint
+            approved[fingerprint] = min(e.seq, approved.get(fingerprint, e.seq))
+    ran: dict[str | None, int] = {}
+    for e in entries:
+        used = (e.entry.type == "resolution" and e.entry.outcome in ("success", "error")) or (
+            e.entry.type == "grant" and e.entry.outcome == "accepted"
+        )
+        if used and e.entry.parameter_fingerprint in asked:
+            fingerprint = e.entry.parameter_fingerprint
+            ran[fingerprint] = min(e.seq, ran.get(fingerprint, e.seq))
+    by_owner = 0
+    for e in entries:
+        principal = e.entry.principal
+        if e.entry.type == "resolution" and e.entry.decision == "approved" and principal:
+            person = e.entry.approver
+            if person is not None and (
+                person == principal.owner or (principal.subject and person == principal.subject.id)
+            ):
+                by_owner += 1
+    return {
+        "asked": len(asked),
+        "approvals": sum(
+            1 for e in entries if e.entry.type == "resolution" and e.entry.decision == "approved"
+        ),
+        "ran_first": sum(1 for fp, seq in ran.items() if seq < approved.get(fp, seq + 1)),
+        "refused_self": sum(
+            1
+            for e in entries
+            if e.entry.type == "resolution"
+            and e.entry.outcome in ("refused:owner_of_agent", "refused:requester")
+        ),
+        "by_owner": by_owner,
+    }
+
+
+def ledger_answers(ledger_paths: Sequence[Path]) -> tuple[DraftedAnswer, ...]:
+    """The Observe questions the ledgers can answer (docs/SPEC.md section 8.3). They are only read.
+
+    A middleware ledger holds the decisions; the decision service's ledger holds the asks.
+    """
+    if len({path.resolve() for path in ledger_paths}) != len(ledger_paths):
+        raise ReviewError("the same ledger was given twice")
+    read = [_read_ledger(path) for path in ledger_paths]
+    entries = [e for found, _ in read for e in found]
+    prefix = "; ".join(
+        f"{path.name} sha256:{found[1]}" for path, found in zip(ledger_paths, read, strict=True)
+    )
+    observed = [
+        e.entry
+        for e in entries
+        if e.entry.type == "decision" and e.entry.principal and e.entry.mode
+    ]
     attended = sum(1 for e in observed if e.principal and e.principal.mode == "attended")
     unattended = len(observed) - attended
     asking = sum(1 for e in observed if e.would_decide in ("ask", "deny"))
@@ -140,7 +211,6 @@ def ledger_answers(ledger_path: Path) -> tuple[DraftedAnswer, ...]:
         "ask_or_deny": asking,
     }
     digest = _digest(facts)
-    prefix = f"{ledger_path.name} sha256:{head}"
     if not observed:
         identity, decisions = UNKNOWN, UNKNOWN
         identity_note = decisions_note = "No decisions were observed."
@@ -160,9 +230,65 @@ def ledger_answers(ledger_path: Path) -> tuple[DraftedAnswer, ...]:
             f"{len(observed)} decisions recorded, {asking} that enforce mode would not have "
             "allowed; refused tokens and approvals are not in this record yet."
         )
+
+    unknown_calls = [e for e in observed if "unknown_tool" in e.flags]
+    ran = sum(1 for e in unknown_calls if e.decision == "allow")
+    refused = len(unknown_calls) - ran
+    new_facts = {"ran": ran, "refused": refused}
+    if not unknown_calls:
+        new_tools = UNKNOWN
+        new_tools_note = "No call to a tool the bundle does not know was observed."
+    else:
+        new_tools = "automatic" if ran else "needs_decision"
+        new_tools_note = (
+            f"{len(unknown_calls)} calls to a tool the bundle does not know: {ran} ran, "
+            f"{refused} were refused. A refusal shows the tool could not be used, not that a "
+            "named role decides."
+        )
+
+    ask_path = {
+        "asked": 0,
+        "approvals": 0,
+        "ran_first": 0,
+        "refused_self": 0,
+        "by_owner": 0,
+    }
+    for found, _ in read:
+        for key, count in _ask_path(found).items():
+            ask_path[key] += count
+    self_answer = "prevented" if ask_path["refused_self"] else UNKNOWN
+    self_note = (
+        f"{ask_path['refused_self']} approvals were refused because the approver owned the agent "
+        f"or made the request; {ask_path['approvals']} approvals were recorded, "
+        f"{ask_path['by_owner']} of them by the agent's owner or by an approver whose ID is the "
+        "requester's. The ledger holds no risk tier, so those may be low tier, which is allowed."
+        if ask_path["asked"] or ask_path["approvals"] or ask_path["refused_self"]
+        else NO_ASKS
+    )
+    if ask_path["ran_first"]:
+        waiting = "proceeds"
+    elif ask_path["asked"]:
+        waiting = "held_no_rule"
+    else:
+        waiting = UNKNOWN
+    waiting_note = (
+        f"{ask_path['asked']} asks were recorded; {ask_path['ran_first']} ran before a decision. "
+        "The ledger does not show whether a rule by risk tier was set."
+        if ask_path["asked"]
+        else NO_ASKS
+    )
     return (
         DraftedAnswer("record.decisions", decisions, decisions_note, digest, "observed", prefix),
         DraftedAnswer("record.identity", identity, identity_note, digest, "observed", prefix),
+        DraftedAnswer(
+            "agents.new_tools", new_tools, new_tools_note, _digest(new_facts), "observed", prefix
+        ),
+        DraftedAnswer(
+            "approval.self", self_answer, self_note, _digest(ask_path), "observed", prefix
+        ),
+        DraftedAnswer(
+            "escalation.waiting", waiting, waiting_note, _digest(ask_path), "observed", prefix
+        ),
     )
 
 
@@ -172,12 +298,12 @@ def _previous_digest(basis: Basis) -> str | None:
 
 
 def draft_from_file(
-    inventory_path: Path, previous_path: Path | None = None, ledger_path: Path | None = None
+    inventory_path: Path, previous_path: Path | None = None, ledger_paths: Sequence[Path] = ()
 ) -> Draft:
     """Read an inventory, and a previous answers file if given, and draft the answers file."""
     drafted = draft_answers(load_inventory(inventory_path))
-    if ledger_path is not None:
-        drafted = (*drafted, *ledger_answers(ledger_path))
+    if ledger_paths:
+        drafted = (*drafted, *ledger_answers(ledger_paths))
     previous: Answers | None = None
     if previous_path is not None:
         previous = load_answers(previous_path, allow_draft=True)
