@@ -177,7 +177,7 @@ def ledger_event(
     result: Result, tool: str, action: str, boundary: Boundary, event_id: str, timestamp: str
 ) -> LedgerEvent:
     """The ledger entry for one evaluated call (docs/SPEC.md section 4.7)."""
-    decision: Verdict = "deny" if result.action in ("deny", "refuse") else result.action  # type: ignore[assignment]
+    decision: Verdict = "deny" if result.action in ("deny", "refuse") else result.action
     return LedgerEvent(
         event_id=event_id,
         timestamp=timestamp,
