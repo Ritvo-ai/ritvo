@@ -247,11 +247,13 @@ def test_a_refusal_for_the_owner_or_the_requester_is_prevented(
 def test_approvals_alone_never_show_prevention_and_the_note_counts_owner_approvals(
     stack: Stack, tmp_path: Path
 ) -> None:
-    owner = (
+    principal = (
         stack.evaluator("enforce")
         .evaluate(stack.idp.mint(), "broker.order", "tools/call", {})
-        .principal.owner
+        .principal
     )
+    assert principal is not None
+    owner = principal.owner
     path = _ask_ledger(stack, tmp_path, [ASK, {**APPROVED, "approver": owner}])
     answer = _answers(path)["approval.self"]
     assert answer.answer == "unknown"  # not_prevented and yes are never drafted
