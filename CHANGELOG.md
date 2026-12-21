@@ -69,6 +69,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Cool-off: a holder of the `policy_author` role cannot approve a medium or high ask until `cool_off_minutes` (60 by default) after the authority rules last changed.
 - The authority diff: `ritvo check` warns of what the config allows that the applied bundle does not (new reach, a raised limit, a lower tier, a removed ask), with the sign-off tier and owner teams. A new upstream host and wider scopes are reported as not checked. Scenario S09 runs in CI.
 - The MCP middleware reports its server's tools at start-up and when they change (`inventory.reported`), and the decision service keeps the latest for each enforcement point as an inventory file that `ritvo import` reads (`service.inventories`).
+- `ritvo review --draft --ledger` may be given twice, for the middleware's ledger and the decision service's, and drafts three more observed answers (`docs/SPEC.md` section 8.3): `agents.new_tools` from calls to a tool the bundle does not know, `approval.self` as `prevented` only when the ledger shows a refusal of the agent's owner or the requester, and `escalation.waiting` as `proceeds` or `held_no_rule`, never `rule_by_risk`. A question the ledgers hold no records for is `unknown`.
 
 ### Changed
 
