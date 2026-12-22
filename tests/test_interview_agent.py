@@ -1,17 +1,25 @@
 import asyncio
 import importlib.util
 import inspect
+import shutil
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any
 
 import pytest
 import yaml
+from conftest import ISS, Stack, make_stack, write_enforcement_files
+from mcp.server.auth.settings import AuthSettings
+from mcp.server.mcpserver import MCPServer
+from pydantic import AnyHttpUrl
+from starlette.testclient import TestClient
 
 from ritvo.config.load import load_config
 from ritvo.demo.runner import run_demo
 from ritvo.diagnostic.review.interview import Proposals
 from ritvo.diagnostic.review.scoring import ReviewError, load_answers
+from ritvo.enforcement.mcp_middleware import protect, token_verifier
 
 EXAMPLE = Path(__file__).resolve().parents[1] / "examples" / "interview-agent"
 DRAFT = (
@@ -58,16 +66,25 @@ def test_a_governed_call_records_the_answer_and_the_ledger_holds_the_calls(
     assert (EXAMPLE / "answers.yaml").read_text(encoding="utf-8") == before
 
 
-def test_the_server_offers_two_tools_that_take_no_path(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setenv("RITVO_INTERVIEW_ANSWERS", str(EXAMPLE / "answers.yaml"))
-    monkeypatch.setenv("RITVO_INTERVIEW_PROPOSALS", str(tmp_path / "proposals"))
-    monkeypatch.setenv("RITVO_CONFIG", str(EXAMPLE / "ritvo.yaml"))
-    spec = importlib.util.spec_from_file_location("interview_example", EXAMPLE / "server.py")
+def _load_example(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, paths: bool = True) -> Any:
+    """The example server on copies, so the ledger it opens is not written into the source tree."""
+    for name in ("server.py", "ritvo.yaml"):
+        shutil.copy(EXAMPLE / name, tmp_path / name)
+    if paths:
+        monkeypatch.setenv("RITVO_INTERVIEW_ANSWERS", str(EXAMPLE / "answers.yaml"))
+        monkeypatch.setenv("RITVO_INTERVIEW_PROPOSALS", str(tmp_path / "proposals"))
+    monkeypatch.setenv("RITVO_CONFIG", str(tmp_path / "ritvo.yaml"))
+    spec = importlib.util.spec_from_file_location("interview_example", tmp_path / "server.py")
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
+    return module
+
+
+def test_the_server_offers_two_tools_that_take_no_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    module = _load_example(tmp_path, monkeypatch)
     try:
         tools = {tool.name: tool for tool in asyncio.run(module.server.list_tools())}
     finally:
@@ -78,6 +95,120 @@ def test_the_server_offers_two_tools_that_take_no_path(
         "question_id",
         "reply",
     }
+
+
+def test_the_server_names_both_variables_when_they_are_missing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("RITVO_INTERVIEW_ANSWERS", raising=False)
+    monkeypatch.delenv("RITVO_INTERVIEW_PROPOSALS", raising=False)
+    with pytest.raises(SystemExit, match=r"RITVO_INTERVIEW_ANSWERS.*RITVO_INTERVIEW_PROPOSALS"):
+        _load_example(tmp_path, monkeypatch, paths=False)
+
+
+# Enforced: the registered agent can use the tools, another agent cannot
+
+
+HEADERS = {
+    "Accept": "application/json, text/event-stream",
+    "MCP-Protocol-Version": "2026-07-28",
+    "Mcp-Method": "tools/call",
+}
+META = {
+    "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+    "io.modelcontextprotocol/clientInfo": {"name": "t", "version": "1"},
+    "io.modelcontextprotocol/clientCapabilities": {},
+}
+
+
+def _enforced(tmp_path: Path) -> tuple[Stack, Proposals, Any, MCPServer]:
+    def edit(data: dict[str, Any]) -> None:
+        data["mode"] = "enforce"
+        for agent in data["agents"]:
+            agent["owner"] = agent["owner"] or "dan"
+        data["agents"].append(
+            {"id": "acme.interviewer", "owner": "dan", "owner_team": "governance"}
+        )
+        data["tools"] += [
+            {"id": "interview.open_questions", "tier": "low"},
+            {"id": "interview.record_answer", "tier": "low"},
+        ]
+        data["bindings"] += [
+            {"agent": "acme.interviewer", "tool": "interview.open_questions", "decision": "allow"},
+            {"agent": "acme.interviewer", "tool": "interview.record_answer", "decision": "allow"},
+        ]
+
+    stack = make_stack(tmp_path, edit=edit)
+    config_path = write_enforcement_files(stack, tmp_path)
+    interview, _, _ = _proposals(tmp_path)
+    server = MCPServer(
+        "interview",
+        token_verifier=token_verifier(config_path, stack.secrets),
+        auth=AuthSettings(
+            issuer_url=AnyHttpUrl(ISS),
+            resource_server_url=AnyHttpUrl("http://localhost:8000/mcp"),
+            validate_token_resource=False,
+        ),
+    )
+    server.tool(name="interview.open_questions")(interview.open_questions)
+    server.tool(name="interview.record_answer")(interview.record_answer)
+    protection = protect(server, config_path, secrets=stack.secrets)
+    return stack, interview, protection, server
+
+
+def _call(server: MCPServer, token: str, tool: str, arguments: dict[str, Any]) -> dict[str, Any]:
+    body = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {"name": tool, "arguments": arguments, "_meta": META},
+    }
+    with TestClient(server.streamable_http_app(), base_url="http://localhost:8000") as client:
+        response = client.post(
+            "/mcp",
+            json=body,
+            headers={**HEADERS, "Mcp-Name": tool, "Authorization": f"Bearer {token}"},
+        )
+    assert response.status_code == 200, response.text
+    result: dict[str, Any] = response.json()["result"]
+    return result
+
+
+def test_enforced_the_registered_agent_records_and_another_agent_is_refused(
+    tmp_path: Path,
+) -> None:
+    stack, _, protection, server = _enforced(tmp_path)
+    target = tmp_path / "proposals" / "answers.interview.yaml"
+    try:
+        other = stack.idp.mint(act={"sub": "acme.research"})
+        refused = _call(
+            server,
+            other,
+            "interview.record_answer",
+            {"question_id": "agents.owner", "reply": "some"},
+        )
+        assert refused["isError"] is True and not target.exists()
+        mine = stack.idp.mint(act={"sub": "acme.interviewer"})
+        listed = _call(server, mine, "interview.open_questions", {})
+        assert listed["isError"] is False
+        done = _call(
+            server,
+            mine,
+            "interview.record_answer",
+            {"question_id": "agents.owner", "reply": "some"},
+        )
+        assert done["isError"] is False
+        assert load_answers(target, allow_draft=True).answers["agents.owner"] == "some"
+        entries = [entry.entry for entry in protection.runtime.ledger.entries()]
+        decisions = [(e.tool, e.decision) for e in entries if e.type == "decision"]
+        assert decisions == [
+            ("interview.record_answer", "deny"),
+            ("interview.open_questions", "allow"),
+            ("interview.record_answer", "allow"),
+        ]
+        assert protection.runtime.ledger.verify().ok
+    finally:
+        protection.remove()
 
 
 def test_the_open_questions_are_those_with_no_answer(tmp_path: Path) -> None:

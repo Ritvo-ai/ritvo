@@ -4,9 +4,13 @@ An assistant lists the questions still open and records an answer to one at a ti
 governs it like any other agent: it has a registered owner, two low-risk tools and no tool that
 approves, signs, applies or publishes anything, and the middleware writes each call to the
 ledger. The operator fixes both paths below when the server starts; the assistant passes only a
-question ID and a reply. Run it with the two variables set:
+question ID and a reply. To see it work, set the two variables and run the demo:
 
-    RITVO_INTERVIEW_ANSWERS=answers.yaml RITVO_INTERVIEW_PROPOSALS=proposals ...
+    RITVO_INTERVIEW_ANSWERS=examples/interview-agent/answers.yaml \
+    RITVO_INTERVIEW_PROPOSALS=interview-proposals ritvo demo examples/interview-agent
+
+Use a new proposals folder for each run: an answer that exists is never changed, so a second run
+into the same folder has its scripted answer refused.
 
 Fictional tools for a fictional organisation; nothing here touches a real system.
 """
@@ -22,9 +26,19 @@ from ritvo.diagnostic.review.interview import Proposals
 from ritvo.enforcement.mcp_middleware import protect, token_verifier
 
 CONFIG = os.environ.get("RITVO_CONFIG", "ritvo.yaml")
-interview = Proposals(
-    Path(os.environ["RITVO_INTERVIEW_ANSWERS"]), Path(os.environ["RITVO_INTERVIEW_PROPOSALS"])
-)
+
+
+def _path(variable: str) -> Path:
+    value = os.environ.get(variable)
+    if not value:
+        raise SystemExit(
+            "set RITVO_INTERVIEW_ANSWERS (the answers file to read) and "
+            "RITVO_INTERVIEW_PROPOSALS (a new folder to write) before starting the interview server"
+        )
+    return Path(value)
+
+
+interview = Proposals(_path("RITVO_INTERVIEW_ANSWERS"), _path("RITVO_INTERVIEW_PROPOSALS"))
 
 server = MCPServer(
     "interview",
