@@ -433,4 +433,6 @@ class _RitvoVerifier(TokenVerifier):
 
 def token_verifier(config_path: str | Path, secrets: Secrets | None = None) -> TokenVerifier:
     """A token verifier for a server that has none, built from the same ritvo.yaml."""
-    return _RitvoVerifier(build_runtime(Path(config_path), secrets))
+    runtime = build_runtime(Path(config_path), secrets)
+    runtime.close()  # only the validator is used, so no ledger, grant store or client stays open
+    return _RitvoVerifier(runtime)

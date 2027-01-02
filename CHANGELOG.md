@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
+- `ritvo demo` resolves one ask (`docs/SPEC.md` section 6.6): after the observe pass, an order is refused pending approval in enforce mode on a throwaway copy, the agent's owner is refused as approver, a scripted approver approves, and the same call runs. Offline apart from a loopback connection.
 - Project governance: licence, notice, security policy, contributing guide, code of conduct, governance, support and trademark pages.
 - Product requirements (`docs/PRD.md`), technical specification (`docs/SPEC.md`) and the first decision record, on why Ritvo sits below gateways.
 - Python package skeleton with the `ritvo` CLI entry point (`ritvo --version`).

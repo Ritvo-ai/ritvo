@@ -56,7 +56,7 @@ pip install -e ".[mcp]"
 ritvo demo examples/mcp-demo
 ```
 
-It runs a small MCP server with scripted calls, shows for each one what *enforce* mode would have decided (allow, ask or deny, and why), checks the ledger, and prints the gap-review answers that the record supports. The identity provider, keys and tokens are made for the run and thrown away. See [docs/SPEC.md](docs/SPEC.md) sections 5.12, 6.5 and 6.6, and `examples/mcp-demo/`. To use it on your own server: `ritvo diagnose` or `ritvo init --questionnaire` gives a draft `ritvo.yaml`; `ritvo init --draft ... --issuer ... --audience ... --jwks-url ...` completes it; `ritvo apply` signs a bundle; `ritvo check` checks the setup.
+It runs a small MCP server with scripted calls, shows for each one what *enforce* mode would have decided (allow, ask or deny, and why), checks the ledger, and prints the gap-review answers that the record supports. It then resolves one ask in *enforce* mode on a throwaway copy: the order is refused pending approval, the agent's owner is refused as approver, a scripted approver (no person) approves, and the same call runs. The identity provider, keys and tokens are made for the run and thrown away. See [docs/SPEC.md](docs/SPEC.md) sections 5.12, 6.5 and 6.6, and `examples/mcp-demo/`. To use it on your own server: `ritvo diagnose` or `ritvo init --questionnaire` gives a draft `ritvo.yaml`; `ritvo init --draft ... --issuer ... --audience ... --jwks-url ...` completes it; `ritvo apply` signs a bundle; `ritvo check` checks the setup.
 
 ### Authority gap review
 
@@ -181,7 +181,7 @@ ritvo diagnose examples/intake --out diagnosis
 
 The first command writes `inventory.json` and `report.html`; open the report in a browser. The example owners file has one row that matches no agent, so the second command prints one warning. The third writes the four files of step 5 to `diagnosis/`.
 
-**Not built yet:** `ritvo demo` reaching a resolved ask (it runs in observe mode), and phase 3: precedent and governed policy change with sign-off. The phases are in [docs/PRD.md](docs/PRD.md) section 7.
+**Not built yet:** phase 3: precedent and governed policy change with sign-off. The phases are in [docs/PRD.md](docs/PRD.md) section 7.
 
 ## Getting help
 

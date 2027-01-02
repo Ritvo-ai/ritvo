@@ -7,6 +7,7 @@ from typer.testing import CliRunner
 from ritvo.cli.main import app
 from ritvo.config.load import load_config
 from ritvo.demo.runner import DemoError, run_demo
+from ritvo.ledger.store import Ledger
 
 runner = CliRunner()
 DEMO = Path(__file__).resolve().parents[1] / "examples" / "mcp-demo"
@@ -80,4 +81,58 @@ def test_the_demo_needs_its_key_set_placeholder(tmp_path: Path) -> None:
         encoding="utf-8",
     )
     with pytest.raises(DemoError, match=r"__JWKS_URL__"):
+        run_demo(tmp_path / "d")
+
+
+def test_the_demo_resolves_one_ask(tmp_path: Path) -> None:
+    before = {path.name: path.read_bytes() for path in DEMO.iterdir() if path.is_file()}
+    resolved = run_demo(DEMO).resolved
+    assert resolved is not None and resolved.tool == "broker.order"
+    assert (resolved.refused_approver, resolved.refusal) == ("alice", "owner_of_agent")
+    assert resolved.approver == "bob" and not resolved.workspace.exists()
+    assert {path.name: path.read_bytes() for path in DEMO.iterdir() if path.is_file()} == before
+
+
+def test_the_service_ledger_records_that_the_approved_call_ran() -> None:
+    kept = run_demo(DEMO, keep=True)
+    assert kept.workspace is not None and kept.resolved is not None
+    try:
+        ledger = Ledger(kept.resolved.workspace / "ritvo-service-ledger.db")
+        try:
+            outcomes = {item.entry.outcome for item in ledger.entries()}
+        finally:
+            ledger.close()
+        assert {"accepted", "success"} <= outcomes
+    finally:
+        shutil.rmtree(kept.workspace, ignore_errors=True)
+        shutil.rmtree(kept.resolved.workspace, ignore_errors=True)
+
+
+def test_the_command_shows_the_resolved_ask() -> None:
+    result = runner.invoke(app, ["demo", str(DEMO)])
+    assert result.exit_code == 0, result.output
+    assert "alice tried to approve and was refused: owner_of_agent." in result.output
+    assert "The same call was sent again and ran." in result.output
+    assert "No person approved anything." in result.output
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "message"),
+    [
+        ("approver: bob", "approver: alice", "approval was refused: owner_of_agent"),
+        ("refused_approver: alice", "refused_approver: bob", "should not be"),
+        ("tool: broker.order", "tool: broker.quote", "raise an ask"),
+        ("approver: bob", "approver: 7", "needs a call"),
+    ],
+)
+def test_a_resolve_that_cannot_finish_fails(
+    tmp_path: Path, old: str, new: str, message: str
+) -> None:
+    shutil.copytree(DEMO, tmp_path / "d")
+    calls = tmp_path / "d" / "calls.yaml"
+    text = calls.read_text(encoding="utf-8")
+    head, section = text.split("\nresolve:", 1)
+    assert old in section
+    calls.write_text(f"{head}\nresolve:{section.replace(old, new, 1)}", encoding="utf-8")
+    with pytest.raises(DemoError, match=message):
         run_demo(tmp_path / "d")
