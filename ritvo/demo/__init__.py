@@ -1,1 +1,1 @@
-"""The offline demo: a throwaway identity provider and scripted calls (docs/SPEC.md 6.6)."""
+"""The offline demo: throwaway keys and scripted calls (docs/SPEC.md 6.6)."""

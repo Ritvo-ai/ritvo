@@ -1208,7 +1208,7 @@ def demo(
     folder: Annotated[Path, typer.Argument(exists=True, file_okay=False, help="The demo folder.")],
     keep: Annotated[bool, typer.Option("--keep", help="Keep the temporary workspace.")] = False,
 ) -> None:
-    """Run a demo MCP server in observe mode with scripted calls. Offline and throwaway."""
+    """Run a demo MCP server with scripted calls and resolve one ask. Offline and throwaway."""
     from ritvo.demo.runner import DemoError, run_demo
 
     try:
@@ -1239,8 +1239,26 @@ def demo(
     typer.echo("\nWhat ritvo review --draft would draft from this record:")
     for question, answer, note in result.answers:
         typer.echo(f"  {question}: {answer}  ({note})")
+    resolved = result.resolved
+    if resolved is not None:
+        typer.echo("\nResolved ask, in enforce mode on a throwaway copy:")
+        typer.echo(f"  1. {resolved.tool} was refused pending approval ({resolved.escalation_id}).")
+        if resolved.refused_approver is not None:
+            typer.echo(
+                f"  2. {resolved.refused_approver} tried to approve and was refused: "
+                f"{resolved.refusal}."
+            )
+        step = 2 if resolved.refused_approver is None else 3
+        typer.echo(f'  {step}. {resolved.approver} approved: "{resolved.rationale}"')
+        typer.echo(f"  {step + 1}. The same call was sent again and ran.")
+        typer.echo(
+            f"{resolved.approver} is a scripted approver with a throwaway key. "
+            "No person approved anything.\nBoth ledgers of this pass verify."
+        )
     if result.workspace is not None:
         typer.echo(f"Workspace kept at {result.workspace}")
+    if resolved is not None and result.workspace is not None:
+        typer.echo(f"Workspace of the resolved ask kept at {resolved.workspace}")
 
 
 def _introspect(

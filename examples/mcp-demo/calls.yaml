@@ -7,3 +7,11 @@ calls:
   - { agent: acme.research, user: u-1842, scope: "orders:read", tool: ledger.adjust, arguments: { account: "ops-1", amount: 40 } }
   - { agent: acme.reporting, scope: "orders:read", tool: broker.quote, arguments: { symbol: ACME } }
   - { agent: acme.reporting, scope: "orders:read", tool: broker.order, arguments: { symbol: ACME, order_value: 10 } }
+
+# One ask, resolved end to end in enforce mode on a throwaway copy. alice owns acme.research, so
+# the service refuses their approval; bob is the first step of the high ladder.
+resolve:
+  call: { agent: acme.research, user: u-1842, scope: "orders:read orders:write", tool: broker.order, arguments: { symbol: ACME, order_value: 1200 } }
+  refused_approver: alice
+  approver: bob
+  rationale: "Within the order limit; scripted demo approval."
