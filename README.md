@@ -160,6 +160,8 @@ An answer is carried only if what it rests on is unchanged; a changed one is dra
 ritvo review --interview my-answers.yaml    # writes my-answers.interview.yaml; answers are recorded as asserted
 ```
 
+An assistant can run the same interview as an agent that Ritvo governs: see `examples/interview-agent`.
+
 No intake files yet? Answer a short questionnaire for a first draft `ritvo.yaml` with defaults per tier:
 
 ```sh
@@ -179,7 +181,7 @@ ritvo diagnose examples/intake --out diagnosis
 
 The first command writes `inventory.json` and `report.html`; open the report in a browser. The example owners file has one row that matches no agent, so the second command prints one warning. The third writes the four files of step 5 to `diagnosis/`.
 
-**Not built yet:** a bundle that stays current on its own (today `ritvo apply` has to be run again within 60 minutes in enforce mode), and phase 3: precedent and governed policy change with sign-off. The phases are in [docs/PRD.md](docs/PRD.md) section 7.
+**Not built yet:** `ritvo demo` reaching a resolved ask (it runs in observe mode), and phase 3: precedent and governed policy change with sign-off. The phases are in [docs/PRD.md](docs/PRD.md) section 7.
 
 ## Getting help
 

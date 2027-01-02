@@ -1,0 +1,7 @@
+# Fictional answers with most questions still open, for the governed interview example.
+review_version: 1
+organisation: Example Logistics Ltd
+answers:
+  agents.inventory: partial
+basis:
+  agents.inventory: { source: asserted }

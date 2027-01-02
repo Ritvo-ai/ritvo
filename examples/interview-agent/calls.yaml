@@ -1,0 +1,4 @@
+# The scripted calls of `ritvo demo`: an assistant reads the open questions and records one answer.
+calls:
+  - { agent: acme.interviewer, user: u-1842, scope: "interview", tool: interview.open_questions, arguments: {} }
+  - { agent: acme.interviewer, user: u-1842, scope: "interview", tool: interview.record_answer, arguments: { question_id: "agents.owner", reply: some } }

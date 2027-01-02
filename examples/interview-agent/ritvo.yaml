@@ -1,0 +1,44 @@
+# Fictional organisation for the governed interview. No real keys, tokens or addresses.
+mode: observe
+profile: local
+enforcement:
+  - id: interview-mcp
+    type: mcp_middleware
+    boundary: mcp
+identity:
+  issuers:
+    - name: demo-idp
+      issuer: https://idp.example.com
+      jwks_url: file://__JWKS_URL__     # the demo replaces this with a throwaway key set
+      audience: interview-mcp
+  claims_map: { subject: sub, actor: act.sub, scopes: scope }
+  unattended: require_owner
+secrets:
+  backend: env_file                     # development only; the demo uses a throwaway file
+ledger:
+  path: ritvo-ledger.db
+agents:
+  - id: acme.interviewer
+    owner: alice
+    owner_team: governance
+    mode: attended
+# Two tools and no more. There is no tool that approves, signs, applies or publishes anything.
+tools:
+  - id: interview.open_questions
+    tier: low
+  - id: interview.record_answer
+    tier: low
+bindings:
+  - agent: acme.interviewer
+    tool: interview.open_questions
+    decision: allow
+  - agent: acme.interviewer
+    tool: interview.record_answer
+    decision: allow
+roles:
+  policy_author: alice
+  escalation_reviewer: bob
+  cool_off_minutes: 60
+ladders:
+  high: [escalation_reviewer, policy_author]
+  timeout_minutes: 30
