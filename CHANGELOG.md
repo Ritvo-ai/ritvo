@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
+- Specification of the demo's resolved ask (`docs/SPEC.md` section 6.6): a scripted approver resolves one ask offline. Not built yet.
 - Project governance: licence, notice, security policy, contributing guide, code of conduct, governance, support and trademark pages.
 - Product requirements (`docs/PRD.md`), technical specification (`docs/SPEC.md`) and the first decision record, on why Ritvo sits below gateways.
 - Python package skeleton with the `ritvo` CLI entry point (`ritvo --version`).
